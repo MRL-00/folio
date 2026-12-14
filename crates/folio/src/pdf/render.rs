@@ -8,12 +8,16 @@ use std::sync::{Arc, Mutex, OnceLock};
 use pdfium_render::prelude::{PdfDocument, PdfPage, PdfRenderConfig, PdfiumError};
 use rune::{Pixels, PositionedText, Waker};
 
-use super::{CacheKey, PageContent, PageSize, PdfState, RenderResult, RenderTask, RenderedImage};
+use super::{
+    CacheKey, PageContent, PageSize, PdfState, RenderResult, RenderTask, RenderedImage, TextResult,
+};
 use crate::shared::pdfium::with_pdfium;
 
 /// The decoded RGBA budget for page and thumbnail images, counted in pixel bytes.
 pub(super) const CACHE_BUDGET_BYTES: usize = 96 * 1024 * 1024;
 const MAX_PAGE_PIXELS: f32 = 4096.0;
+/// Extract text a few pages per PDFium lock acquisition so visible page renders can interleave.
+const TEXT_CHUNK_PAGES: usize = 32;
 
 static PDFIUM_WAKER: OnceLock<Mutex<Option<Waker>>> = OnceLock::new();
 
@@ -34,31 +38,105 @@ pub(super) fn wake() {
     }
 }
 
-/// Open the document once and read every page's size and selectable text geometry. Text geometry
-/// is immutable for the lifetime of the open document, so search and selection never wait on a
-/// background page render.
-pub(super) fn read_document(path: &Path) -> Result<(Vec<PageSize>, Vec<PageContent>), String> {
+/// Read every page's size without loading page content or text geometry. This is cheap enough to
+/// run while opening the document so the first frame can lay out page placeholders immediately.
+pub(super) fn read_page_sizes(path: &Path) -> Result<Vec<PageSize>, String> {
     with_pdfium(|pdfium| {
         let document = pdfium.load_pdf_from_file(path, None)?;
-        read_document_from(&document)
+        let count = document.pages().len() as usize;
+        let mut pages = Vec::with_capacity(count);
+        for index in 0..count {
+            let size = document.pages().page_size(index as i32)?;
+            pages.push(PageSize {
+                width_pt: size.width().value.max(1.0),
+                height_pt: size.height().value.max(1.0),
+            });
+        }
+        Ok(pages)
     })
     .map_err(|message| format!("{}: {message}", path.display()))
 }
 
-fn read_document_from(
-    document: &PdfDocument<'_>,
-) -> Result<(Vec<PageSize>, Vec<PageContent>), PdfiumError> {
-    let count = document.pages().len() as usize;
-    let mut pages = Vec::with_capacity(count);
-    let mut texts = Vec::with_capacity(count);
-    for index in 0..count {
-        let page = document.pages().get(index as i32)?;
-        let width = page.width().value.max(1.0);
-        let height = page.height().value.max(1.0);
-        pages.push(PageSize { width_pt: width, height_pt: height });
-        texts.push(extract_page_content(&page, width, height)?);
+/// Extract every page's text and character geometry off the UI thread, delivering one result for
+/// the document revision that requested it.
+pub(super) fn spawn_text_extraction(state: &mut PdfState) {
+    let Some(path) = state.path.clone() else {
+        state.text_pending = false;
+        return;
+    };
+    let count = state.pages.len();
+    if count == 0 {
+        state.text_pending = false;
+        return;
     }
-    Ok((pages, texts))
+    state.text_pending = true;
+    let revision = state.revision;
+    state.shared.revision.store(revision, Ordering::Release);
+    let shared = Arc::clone(&state.shared);
+    if rune::task::spawn("folio pdf text", move || {
+        extract_text_worker(path, revision, count, shared);
+    })
+    .is_err()
+    {
+        state.text_pending = false;
+    }
+}
+
+fn extract_text_worker(
+    path: PathBuf,
+    revision: u64,
+    count: usize,
+    shared: Arc<super::RenderShared>,
+) {
+    let mut texts = Vec::with_capacity(count);
+    let mut start = 0;
+    while start < count {
+        if shared.revision.load(Ordering::Acquire) != revision {
+            return;
+        }
+        let end = (start + TEXT_CHUNK_PAGES).min(count);
+        let chunk = with_pdfium(|pdfium| {
+            let document = pdfium.load_pdf_from_file(&path, None)?;
+            let mut chunk = Vec::with_capacity(end - start);
+            let mut cancelled = false;
+            for index in start..end {
+                if shared.revision.load(Ordering::Acquire) != revision {
+                    cancelled = true;
+                    break;
+                }
+                let page = document.pages().get(index as i32)?;
+                let width = page.width().value.max(1.0);
+                let height = page.height().value.max(1.0);
+                chunk.push(extract_page_content(&page, width, height)?);
+            }
+            Ok((chunk, cancelled))
+        });
+        match chunk {
+            Ok((_, true)) => return,
+            Ok((chunk, false)) => {
+                texts.extend(chunk);
+                start = end;
+            }
+            Err(message) => {
+                shared
+                    .text_results
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(TextResult { revision, result: Err(message) });
+                wake();
+                return;
+            }
+        }
+    }
+    if shared.revision.load(Ordering::Acquire) != revision {
+        return;
+    }
+    shared
+        .text_results
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(TextResult { revision, result: Ok(texts) });
+    wake();
 }
 
 fn extract_page_content(

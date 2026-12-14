@@ -117,6 +117,7 @@ const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("pdf-scrolled", pdf::scene_scrolled),
     ("pdf-search", pdf::scene_search),
     ("pdf-dark", pdf::scene_dark),
+    ("pdf-dark-zoom-150", pdf::scene_dark_zoom_150),
 ];
 
 fn main() {

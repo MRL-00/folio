@@ -86,6 +86,9 @@ fn floating_pill(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
     }
     inner = inner.child(agent_toggle(s, t));
 
+    // Over a white PDF page, a translucent dark tint washes out to a mid-grey slab. Keep the
+    // dark glass bar dark regardless of what is behind it, while still letting the blur show.
+    let pill_fill = if s.theme.is_dark() { t.glass.alpha(0.96) } else { t.glass };
     let pill = row()
         .key("floating-pill")
         .padding(4.0)
@@ -94,7 +97,7 @@ fn floating_pill(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
         .radius(14.0)
         .system_material(SystemMaterial::Glass)
         .backdrop_blur(20.0)
-        .fill(t.glass)
+        .fill(pill_fill)
         .border(1.0, t.glass_border)
         .shadow(10.0, 30.0, t.pill_shadow)
         .clip_rounded(14.0)

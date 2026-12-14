@@ -7,6 +7,7 @@ mod view;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use rune::{Pixels, PositionedText, TextEdit, Tx};
@@ -14,7 +15,10 @@ use rune::{Pixels, PositionedText, TextEdit, Tx};
 use crate::shared::{AppState, OpenDocument};
 
 pub use render::setup;
-pub use view::{pill_controls, scene_dark, scene_scrolled, scene_search, scene_zoom_150, scene_zoom_75, thumbnails, view};
+pub use view::{
+    pill_controls, scene_dark, scene_dark_zoom_150, scene_scrolled, scene_search,
+    scene_zoom_150, scene_zoom_75, thumbnails, view,
+};
 
 use render::{scale_bucket, ImageCache, ScrollProbe};
 
@@ -99,11 +103,18 @@ pub(super) struct RenderResult {
     pub(super) result: Result<RenderedImage, String>,
 }
 
+pub(super) struct TextResult {
+    pub(super) revision: u64,
+    pub(super) result: Result<Vec<PageContent>, String>,
+}
+
 #[derive(Default)]
 pub(super) struct RenderShared {
     pub(super) results: Mutex<Vec<RenderResult>>,
+    pub(super) text_results: Mutex<Vec<TextResult>>,
     pub(super) pending: Mutex<HashSet<CacheKey>>,
     pub(super) wanted: Mutex<HashSet<CacheKey>>,
+    pub(super) revision: AtomicU64,
 }
 
 pub struct PdfState {
@@ -116,6 +127,7 @@ pub struct PdfState {
     pub(super) path: Option<PathBuf>,
     pub(super) pages: Vec<PageSize>,
     pub(super) texts: Vec<PageContent>,
+    pub(super) text_pending: bool,
     cache: ImageCache,
     pub(super) shared: Arc<RenderShared>,
     probe: Arc<ScrollProbe>,
@@ -140,6 +152,7 @@ impl Default for PdfState {
             path: None,
             pages: Vec::new(),
             texts: Vec::new(),
+            text_pending: false,
             cache: ImageCache::default(),
             shared: Arc::new(RenderShared::default()),
             probe: Arc::new(ScrollProbe::default()),
@@ -230,19 +243,23 @@ pub fn open_file(state: &mut PdfState, path: &Path) {
     state.pending_scroll = None;
     state.thumb_visible = 0..0;
     state.revision = state.revision.wrapping_add(1);
+    state.texts.clear();
+    state.text_pending = false;
+    state.shared.revision.store(state.revision, std::sync::atomic::Ordering::Release);
     {
         let mut pending = state.shared.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.clear();
         state.shared.results.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        state.shared.text_results.lock().unwrap_or_else(|e| e.into_inner()).clear();
         state.shared.wanted.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
-    match render::read_document(path) {
-        Ok((pages, texts)) => {
+    match render::read_page_sizes(path) {
+        Ok(pages) => {
             let page_count = pages.len();
             state.pages = pages;
-            state.texts = texts;
             state.status = PdfStatus::Loaded { page_count };
             state.visible_pages = 0..page_count.min(1);
+            render::spawn_text_extraction(state);
             let label = if page_count == 1 { "page" } else { "pages" };
             eprintln!("folio: opened PDF {} ({page_count} {label})", path.display());
         }
@@ -269,30 +286,38 @@ pub fn reload(state: &mut AppState) {
     let revision = state.pdf.revision;
 
     state.pdf.cache.clear();
+    state.pdf.texts.clear();
+    state.pdf.text_pending = false;
     state.pdf.thumb_visible = 0..0;
+    state.pdf.path = Some(path.clone());
+    state.pdf.revision = revision.wrapping_add(1);
+    state
+        .pdf
+        .shared
+        .revision
+        .store(state.pdf.revision, std::sync::atomic::Ordering::Release);
     {
         let mut pending = state.pdf.shared.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.clear();
         state.pdf.shared.results.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        state.pdf.shared.text_results.lock().unwrap_or_else(|e| e.into_inner()).clear();
         state.pdf.shared.wanted.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
-    match render::read_document(&path) {
-        Ok((pages, texts)) => {
+    match render::read_page_sizes(&path) {
+        Ok(pages) => {
             let page_count = pages.len();
             state.pdf.pages = pages;
-            state.pdf.texts = texts;
             state.pdf.status = PdfStatus::Loaded { page_count };
             state.pdf.current_page = page.min(page_count.max(1)).max(1);
-            state.pdf.visible_pages = (state.pdf.current_page - 1)..page_count.min(state.pdf.current_page);
-            state.pdf.revision = revision.wrapping_add(1);
+            state.pdf.visible_pages =
+                (state.pdf.current_page - 1)..page_count.min(state.pdf.current_page);
+            render::spawn_text_extraction(&mut state.pdf);
         }
         Err(message) => {
             state.pdf.status = PdfStatus::Error(message);
             state.pdf.pages.clear();
-            state.pdf.texts.clear();
         }
     }
-    state.pdf.path = Some(path);
     state.pdf.zoom = zoom;
     state.pdf.zoom_percent = (zoom * 100.0).round() as u32;
     state.pdf.zoom_mode = zoom_mode;
@@ -301,17 +326,22 @@ pub fn reload(state: &mut AppState) {
     state.pdf.search.query = TextEdit::new(query);
     state.pdf.search.current = 0;
     state.pdf.search.matches.clear();
-    update_search_matches(&mut state.pdf, false);
     request_visible_pages(state);
 }
 
-/// All page text, one string per page, for the Part 5 agent panel.
+/// All page text, one string per page, for the Part 5 agent panel. Page strings are empty until
+/// the background text extraction has landed.
 pub fn page_text(state: &AppState) -> Vec<String> {
-    state.pdf
-        .texts
-        .iter()
-        .map(|content| content.text.clone())
-        .collect()
+    if state.pdf.texts.len() == state.pdf.pages.len() {
+        state
+            .pdf
+            .texts
+            .iter()
+            .map(|content| content.text.clone())
+            .collect()
+    } else {
+        vec![String::new(); state.pdf.pages.len()]
+    }
 }
 
 pub(super) fn update_search_matches(pdf: &mut PdfState, scroll_to_first: bool) {
@@ -510,6 +540,9 @@ pub(super) fn go_to_page(state: &mut AppState, page_index: usize, tx: &mut Tx) {
 /// Shell `poll` registration: drains render completions, updates the current page and schedules any
 /// needed page/thumbnail renders.
 pub fn poll(state: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
+    if !matches!(state.document, Some(OpenDocument::Pdf(_))) {
+        return false;
+    }
     let mut changed = false;
     let scale = tx.scale();
     if scale.is_finite() && scale > 0.0 && (state.pdf.device_scale - scale).abs() > 0.001 {
@@ -538,6 +571,43 @@ pub fn poll(state: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
+    let text_results = {
+        let mut queued = state
+            .pdf
+            .shared
+            .text_results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *queued)
+    };
+    if !text_results.is_empty() {
+        for result in text_results {
+            if result.revision != state.pdf.revision {
+                continue;
+            }
+            state.pdf.text_pending = false;
+            match result.result {
+                Ok(texts) => {
+                    state.pdf.texts = texts;
+                    if !state.pdf.search.query.text.trim().is_empty() {
+                        update_search_matches(&mut state.pdf, false);
+                        if state.pdf.search.open
+                            && let Some(first) = state.pdf.search.matches.first().cloned()
+                        {
+                            state.pdf.current_page = first.page + 1;
+                            view::scroll_to_match(state, 0, tx);
+                        }
+                    }
+                }
+                Err(message) => {
+                    state.pdf.texts.clear();
+                    eprintln!("folio: could not extract PDF text: {message}");
+                }
+            }
+            changed = true;
+        }
+    }
+
     if matches!(state.document, Some(OpenDocument::Pdf(_))) {
         if let Some(page) = state.pdf.current_page_from_probe() {
             if page != state.pdf.current_page {
@@ -564,6 +634,19 @@ pub fn settle_ready(state: &AppState) -> bool {
     }
     if !matches!(state.pdf.status, PdfStatus::Loaded { .. }) {
         return true;
+    }
+    if state.pdf.text_pending {
+        return false;
+    }
+    if !state
+        .pdf
+        .shared
+        .text_results
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty()
+    {
+        return false;
     }
     let desired: Vec<CacheKey> = desired_keys(&state.pdf).into_iter().map(|(key, _, _)| key).collect();
     if desired.is_empty() {
@@ -660,12 +743,16 @@ mod tests {
         }
     }
 
-    fn runtime_with_scene(scene: fn(&mut AppState)) -> Runtime<AppState> {
-        let mut state = AppState::default();
-        scene(&mut state);
+    fn runtime_with_state(state: AppState) -> Runtime<AppState> {
         App::new(test_spec())
             .with_state(state)
             .headless_runtime((1080.0, 720.0), Env::new(false, 2.0))
+    }
+
+    fn runtime_with_scene(scene: fn(&mut AppState)) -> Runtime<AppState> {
+        let mut state = AppState::default();
+        scene(&mut state);
+        runtime_with_state(state)
     }
 
     fn pump_until(rt: &mut Runtime<AppState>, mut ready: impl FnMut(&AppState) -> bool) {
@@ -706,13 +793,20 @@ mod tests {
     }
 
     #[test]
-    fn pdf_document_loads_page_sizes_and_text() {
+    fn pdf_document_loads_page_sizes_immediately_and_extracts_text_off_thread() {
         let state = AppState::default();
         assert_eq!(state.pdf.page_count(), Some(3));
         assert_eq!(state.pdf.pages.len(), 3);
         assert!(state.pdf.pages[0].width_pt > 500.0);
         assert!(state.pdf.pages[0].height_pt > 700.0);
-        let texts = page_text(&state);
+        assert!(state.pdf.text_pending, "text extraction must start in the background");
+        assert!(state.pdf.texts.is_empty(), "open must not wait for text geometry");
+        assert_eq!(page_text(&state), vec![String::new(); 3]);
+
+        let mut rt = runtime_with_state(state);
+        rt.frame(0.0);
+        pump_until(&mut rt, |s| !s.pdf.text_pending && s.pdf.texts.len() == 3);
+        let texts = page_text(&rt.state);
         assert_eq!(texts.len(), 3);
         assert!(
             texts[0].contains("Independent Contractor Agreement"),
@@ -721,8 +815,8 @@ mod tests {
         );
         assert!(texts[0].contains("page 1 of 3"), "{:?}", texts[0]);
         assert!(texts[0].lines().count() >= 2);
-        assert_eq!(state.pdf.texts[0].text, texts[0]);
-        assert!(!state.pdf.texts[0].positioned.is_empty());
+        assert_eq!(rt.state.pdf.texts[0].text, texts[0]);
+        assert!(!rt.state.pdf.texts[0].positioned.is_empty());
     }
 
     #[test]
@@ -997,17 +1091,44 @@ mod tests {
 
     #[test]
     fn reload_preserves_zoom_and_page_and_page_text() {
-        let mut state = AppState::default();
-        state.pdf.zoom = 1.5;
-        state.pdf.zoom_percent = 150;
-        state.pdf.current_page = 2;
-        let before = page_text(&state);
-        reload(&mut state);
-        assert_eq!(state.pdf.status, PdfStatus::Loaded { page_count: 3 });
-        assert!((state.pdf.zoom - 1.5).abs() < 0.001);
-        assert_eq!(state.pdf.current_page, 2);
-        assert_eq!(page_text(&state), before);
-        assert!(state.pdf.cache.total_bytes() == 0);
+        let mut rt = runtime_with_scene(|s| {
+            s.pdf.zoom = 1.5;
+            s.pdf.zoom_percent = 150;
+            s.pdf.pending_scroll = Some(1);
+        });
+        rt.frame(0.0);
+        pump_settle(&mut rt);
+        assert_eq!(rt.state.pdf.current_page, 2);
+        let before = page_text(&rt.state);
+        assert!(before[0].contains("Independent Contractor Agreement"));
+
+        let mut cache_after_reload = 1;
+        rt.update(|s, _| {
+            reload(s);
+            cache_after_reload = s.pdf.cache.total_bytes();
+        });
+        assert_eq!(cache_after_reload, 0);
+        assert_eq!(rt.state.pdf.status, PdfStatus::Loaded { page_count: 3 });
+        assert!((rt.state.pdf.zoom - 1.5).abs() < 0.001);
+        assert_eq!(rt.state.pdf.current_page, 2);
+        assert!(rt.state.pdf.text_pending);
+        pump_until(&mut rt, |s| !s.pdf.text_pending && s.pdf.texts.len() == 3);
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.pdf.current_page, 2);
+        assert_eq!(page_text(&rt.state), before);
+    }
+
+    #[test]
+    fn search_scene_populates_matches_after_background_text_arrives() {
+        let mut rt = runtime_with_scene(scene_search);
+        rt.frame(0.0);
+        pump_settle(&mut rt);
+        assert!(rt.state.pdf.search.open);
+        assert_eq!(rt.state.pdf.search.query.text, "Agreement");
+        assert!(rt.state.pdf.search.matches.len() >= 2);
+        assert_eq!(rt.state.pdf.current_page, 1);
     }
 }
 
