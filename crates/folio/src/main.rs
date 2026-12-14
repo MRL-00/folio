@@ -112,6 +112,14 @@ const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("markdown-edit", markdown_edit_scene),
     ("command-hint", command_hint_scene),
     ("empty", empty_scene),
+    ("forms-fill-light", forms::scene_fill_light),
+    ("forms-fill-dark", forms::scene_fill_dark),
+    ("forms-pad-light", forms::scene_pad_light),
+    ("forms-pad-dark", forms::scene_pad_dark),
+    ("forms-type-light", forms::scene_type_light),
+    ("forms-type-dark", forms::scene_type_dark),
+    ("forms-signed-light", forms::scene_signed_light),
+    ("forms-signed-dark", forms::scene_signed_dark),
 ];
 
 fn main() {

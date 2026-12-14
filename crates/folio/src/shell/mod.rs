@@ -43,6 +43,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::forms::on_key(s, ev, tx) { return true; }
     match ev.key {
         Key::Command('k') => {
             s.shell.agent_open = !s.shell.agent_open;
