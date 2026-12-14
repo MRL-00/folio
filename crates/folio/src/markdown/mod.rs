@@ -10,7 +10,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, SystemTime};
 
 use rune::{
     Cursor, Cx, El, Image, ImageCache, KeyEvent, ScrollPos, ScrollSpec, TextEdit, TextHighlight, TextStyle, Tx, Waker, col,
@@ -27,6 +28,7 @@ use parse::Heading;
 const LINE_HEIGHT: f32 = 20.0;
 const CONTENT_WIDTH: f32 = 620.0;
 const HIGHLIGHT_SECONDS: f64 = 1.8;
+const WATCH_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MarkdownMode {
@@ -45,6 +47,59 @@ fn disk_stamp(path: &Path) -> Option<DiskStamp> {
     std::fs::metadata(path).ok().map(|m| DiskStamp { modified: m.modified().ok(), len: m.len() })
 }
 
+struct PendingReload {
+    path: PathBuf,
+    content: String,
+    stamp: DiskStamp,
+}
+
+struct DiskWatch {
+    waker: Waker,
+    path: Option<PathBuf>,
+    stamp: Option<DiskStamp>,
+    generation: u64,
+    allow_reload: bool,
+    pending: Option<PendingReload>,
+}
+
+type WatchShared = Arc<Mutex<DiskWatch>>;
+
+fn check_watch_once(shared: &WatchShared) {
+    let (path, known_stamp, generation, waker) = {
+        let Ok(guard) = shared.lock() else { return };
+        if !guard.allow_reload {
+            return;
+        }
+        let Some(path) = guard.path.clone() else { return };
+        (path, guard.stamp.clone(), guard.generation, guard.waker.clone())
+    };
+    let Some(stamp) = disk_stamp(&path) else { return };
+    if known_stamp.as_ref() == Some(&stamp) {
+        return;
+    }
+    let Ok(content) = std::fs::read_to_string(&path) else { return };
+    let accepted = {
+        let Ok(mut guard) = shared.lock() else { return };
+        if guard.generation != generation || guard.path.as_deref() != Some(path.as_path()) || !guard.allow_reload {
+            return;
+        }
+        guard.stamp = Some(stamp.clone());
+        guard.pending = Some(PendingReload { path, content, stamp });
+        true
+    };
+    if accepted {
+        waker();
+    }
+}
+
+fn schedule_watch_tick(shared: Weak<Mutex<DiskWatch>>) {
+    let _ = rune::task::spawn_after("folio-markdown-watch", WATCH_INTERVAL, move || {
+        let Some(shared) = shared.upgrade() else { return };
+        check_watch_once(&shared);
+        schedule_watch_tick(Arc::downgrade(&shared));
+    });
+}
+
 pub struct MarkdownState {
     pub mode: MarkdownMode,
     pub content: String,
@@ -56,7 +111,7 @@ pub struct MarkdownState {
     math: math::Client,
     images: Option<Rc<ImageCache>>,
     disk: Option<DiskStamp>,
-    last_disk_check: f64,
+    watch: Option<WatchShared>,
     save_error: Option<String>,
     changed_ranges: Vec<Range<usize>>,
     changed_until: f64,
@@ -80,7 +135,7 @@ impl Default for MarkdownState {
             math: math::Client::default(),
             images: None,
             disk: None,
-            last_disk_check: -10.0,
+            watch: None,
             save_error: None,
             changed_ranges: Vec::new(),
             changed_until: 0.0,
@@ -111,6 +166,35 @@ impl MarkdownState {
             self.changed_ranges = ranges;
             self.changed_until = f64::INFINITY;
         }
+    }
+
+    fn start_watch(&mut self, waker: Waker) {
+        let shared = Arc::new(Mutex::new(DiskWatch {
+            waker,
+            path: self.path.clone(),
+            stamp: self.disk.clone(),
+            generation: 1,
+            allow_reload: self.path.is_some() && !self.is_dirty(),
+            pending: None,
+        }));
+        self.watch = Some(shared.clone());
+        schedule_watch_tick(Arc::downgrade(&shared));
+    }
+
+    fn refresh_watch(&self) {
+        let Some(shared) = &self.watch else { return };
+        let Ok(mut watch) = shared.lock() else { return };
+        watch.path = self.path.clone();
+        watch.stamp = self.disk.clone();
+        watch.generation = watch.generation.wrapping_add(1);
+        watch.allow_reload = self.path.is_some() && !self.is_dirty();
+        watch.pending = None;
+    }
+
+    fn take_pending_reload(&self) -> Option<PendingReload> {
+        let shared = self.watch.as_ref()?;
+        let mut watch = shared.lock().ok()?;
+        watch.pending.take()
     }
 }
 
@@ -146,19 +230,20 @@ pub fn open_file(state: &mut MarkdownState, path: &Path) {
     state.edit = edit;
     state.edit_layout = CodeLayoutHandle::new();
     state.disk = disk_stamp(path);
-    state.last_disk_check = -10.0;
     state.save_error = None;
     state.clear_changes();
     state.read_scroll.set(0.0);
     state.heading_layouts.borrow_mut().clear();
     state.image_handles.borrow_mut().clear();
     state.image_progress.set(0);
+    state.refresh_watch();
 }
 
 /// Built at app startup: attaches background wakeups for math rendering and image decoding.
 pub fn setup(state: &mut AppState, wake: Waker) {
     state.markdown.math.set_waker(wake.clone());
-    state.markdown.images = Some(Rc::new(ImageCache::new(wake)));
+    state.markdown.images = Some(Rc::new(ImageCache::new(wake.clone())));
+    state.markdown.start_watch(wake);
 }
 
 /// Polled each frame: math render completion, the brief change-highlight timer, and
@@ -185,24 +270,16 @@ pub fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
         }
     }
 
-    if now - state.markdown.last_disk_check >= 0.5 {
-        state.markdown.last_disk_check = now;
-        let Some(path) = state.markdown.path.clone() else { return changed };
-        if !is_text_document(state) {
-            return changed;
-        }
-        if state.markdown.is_dirty() {
-            return changed;
-        }
-        let Some(stamp) = disk_stamp(&path) else { return changed };
-        if state.markdown.disk.as_ref() == Some(&stamp) {
-            return changed;
-        }
-        if let Ok(new_content) = std::fs::read_to_string(&path) {
-            if new_content != state.markdown.content && !state.markdown.is_dirty() {
-                state.markdown.content = new_content.clone();
-                state.markdown.saved_text = new_content.clone();
-                let mut edit = TextEdit::new(new_content);
+    if let Some(reload) = state.markdown.take_pending_reload() {
+        let can_apply = is_text_document(state)
+            && !state.markdown.is_dirty()
+            && state.markdown.path.as_ref() == Some(&reload.path);
+        if can_apply {
+            state.markdown.disk = Some(reload.stamp);
+            if reload.content != state.markdown.content {
+                state.markdown.content = reload.content.clone();
+                state.markdown.saved_text = reload.content.clone();
+                let mut edit = TextEdit::new(reload.content);
                 edit.set_caret(0);
                 state.markdown.edit = edit;
                 state.markdown.edit_layout = CodeLayoutHandle::new();
@@ -211,7 +288,7 @@ pub fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
                 state.markdown.heading_layouts.borrow_mut().clear();
                 changed = true;
             }
-            state.markdown.disk = Some(stamp);
+            state.markdown.refresh_watch();
         }
     }
     changed
@@ -254,6 +331,7 @@ pub fn save(state: &mut AppState) -> bool {
             state.markdown.saved_text = state.markdown.content.clone();
             state.markdown.save_error = None;
             state.markdown.disk = disk_stamp(&path);
+            state.markdown.refresh_watch();
             true
         }
         Err(err) => {
@@ -285,6 +363,7 @@ pub fn replace_text(state: &mut AppState, new_text: String) {
     state.markdown.save_error = None;
     let ranges = parse::changed_ranges(&old, &state.markdown.content);
     state.markdown.set_changes(ranges);
+    state.markdown.refresh_watch();
 }
 
 /// Undoes the most recent recorded change (editor typing, task toggle, or agent edit).
@@ -302,6 +381,7 @@ pub fn undo(state: &mut AppState) {
     state.markdown.save_error = None;
     let ranges = parse::changed_ranges(&before, &state.markdown.content);
     state.markdown.set_changes(ranges);
+    state.markdown.refresh_watch();
 }
 
 fn set_programmatic_text(state: &mut AppState, new_text: String, highlight: bool) -> bool {
@@ -318,6 +398,7 @@ fn set_programmatic_text(state: &mut AppState, new_text: String, highlight: bool
     } else {
         state.markdown.clear_changes();
     }
+    state.markdown.refresh_watch();
     true
 }
 
@@ -468,8 +549,7 @@ fn resolve_image_path(base_dir: &Path, src: &str) -> Option<PathBuf> {
     let src = src.split(['?', '#']).next().unwrap_or(src);
     let decoded = percent_decode(src);
     let path = Path::new(&decoded);
-    let path = if path.is_absolute() { path.to_path_buf() } else { base_dir.join(path) };
-    path.is_file().then(|| path.canonicalize().unwrap_or(path))
+    Some(if path.is_absolute() { path.to_path_buf() } else { base_dir.join(path) })
 }
 
 fn percent_decode(input: &str) -> String {
@@ -522,10 +602,7 @@ fn handle_link(state: &mut AppState, url: &str, tx: &mut Tx) {
     }
     if let Some(base) = state.markdown.path.as_ref().and_then(|p| p.parent()) {
         let decoded = percent_decode(url);
-        if let Some(path) = resolve_image_path(base, &decoded).or_else(|| {
-            let path = base.join(decoded.split(['?', '#']).next().unwrap_or(&decoded));
-            path.is_file().then_some(path)
-        }) {
+        if let Some(path) = resolve_image_path(base, &decoded).filter(|path| path.is_file()) {
             if let Some(doc) = OpenDocument::from_path(&path) {
                 crate::shell::present_document(state, doc, true);
                 return;
@@ -661,6 +738,7 @@ fn edit_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
             s.markdown.content = s.markdown.edit.text.clone();
             s.markdown.save_error = None;
             s.markdown.clear_changes();
+            s.markdown.refresh_watch();
         })
         .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| crate::markdown::on_key(s, ev, tx))
         .placeholder(if s.markdown.plain_text { "Empty file" } else { "Start writing Markdown…" });
@@ -886,22 +964,69 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    fn wait_for_content(rt: &mut rune::Runtime<AppState>, expected: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_millis(3_000);
+        while std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+            rt.frame(1.0 / 60.0);
+            if rt.state.markdown.content == expected {
+                return;
+            }
+        }
+        panic!("timed out waiting for {:?}, got {:?}", expected, rt.state.markdown.content);
+    }
+
     #[test]
-    fn external_change_reloads_only_when_clean() {
+    fn watcher_stages_reload_off_thread_and_poll_applies_without_io() {
         let mut state = state_with_markdown("Initial\n");
         let path = state.markdown.path.clone().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(&path, "Changed on disk\n").unwrap();
-        let mut tx = Tx::default();
-        assert!(poll(&mut state, 1.0, &mut tx));
-        assert_eq!(state.markdown.content, "Changed on disk\n");
+        let woke = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let woke_flag = Arc::clone(&woke);
+        let waker: Waker = Arc::new(move || woke_flag.store(true, std::sync::atomic::Ordering::SeqCst));
+        let shared = Arc::new(Mutex::new(DiskWatch {
+            waker,
+            path: Some(path.clone()),
+            stamp: state.markdown.disk.clone(),
+            generation: 1,
+            allow_reload: true,
+            pending: None,
+        }));
+        state.markdown.watch = Some(shared.clone());
 
-        replace_text(&mut state, "Local edit\n".to_owned());
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&path, "Changed off thread\n").unwrap();
+        check_watch_once(&shared);
+        assert!(shared.lock().unwrap().pending.is_some());
+        assert!(woke.load(std::sync::atomic::Ordering::SeqCst), "watcher wakes the app when content is ready");
+
+        let mut tx = Tx::default();
+        assert!(poll(&mut state, 0.0, &mut tx));
+        assert_eq!(state.markdown.content, "Changed off thread\n");
+        assert!(!state.markdown.is_dirty());
+        assert!(!poll(&mut state, 1.0, &mut tx), "poll returns false when nothing changed");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn external_change_reloads_only_when_clean() {
+        let state = state_with_markdown("Initial\n");
+        let path = state.markdown.path.clone().unwrap();
+        let mut rt = runtime_for(state);
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&path, "Changed on disk\n").unwrap();
+        wait_for_content(&mut rt, "Changed on disk\n");
+        assert_eq!(rt.state.markdown.content, "Changed on disk\n");
+
+        replace_text(&mut rt.state, "Local edit\n".to_owned());
         let before = disk_stamp(&path);
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(20));
         std::fs::write(&path, "External while dirty\n").unwrap();
-        let _ = poll(&mut state, 2.0, &mut tx);
-        assert_eq!(state.markdown.content, "Local edit\n");
+        let deadline = std::time::Instant::now() + Duration::from_millis(900);
+        while std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(30));
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.markdown.content, "Local edit\n");
         assert_ne!(before, disk_stamp(&path));
         let _ = std::fs::remove_file(path);
     }
