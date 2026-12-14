@@ -676,6 +676,7 @@ fn view_shows_each_state_and_undo_button_works() {
     assert!(rt.find("agent-error").is_some());
 
     let mut markdown = test_state(scene_installed_both());
+    markdown.shell.agent_open = true;
     assert!(crate::shell::open_path(
         &mut markdown,
         &crate::shared::fixture("README.md")

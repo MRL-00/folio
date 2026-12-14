@@ -71,10 +71,11 @@ def page_content(lines):
 
 
 def ap_text(w, h, value, font="Helv", size=11.0):
+    baseline = max(1.0, h / 2.0 - size * 0.36)
     content = (
         f"/Tx BMC q 1 1 1 rg 0 0 {w:.2f} {h:.2f} re f "
         f"0.55 0.55 0.55 RG 0.6 w 0.3 0.3 {w - 0.6:.2f} {h - 0.6:.2f} re S Q "
-        f"BT /{font} {size} Tf 0.12 0.12 0.12 rg 2 {max(2.0, h - size - 2):.2f} Td ({esc(value)}) Tj ET EMC"
+        f"BT /{font} {size} Tf 0.12 0.12 0.12 rg 4 {baseline:.2f} Td ({esc(value)}) Tj ET EMC"
     )
     return f"/Type /XObject /Subtype /Form /BBox [0 0 {w:.2f} {h:.2f}] /Resources << /Font << /{font} << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>", content
 
@@ -247,17 +248,17 @@ def build():
     p1_lines = [
         (64, 792, "FOLIO INTAKE FORM", "HeBo", 20),
         (64, 768, "Section 1 · Contractor details", "HeBo", 11),
-        (64, 716, "Full name", "Helv", 11),
-        (64, 676, "Email", "Helv", 11),
-        (64, 636, "IRD number", "Helv", 11),
-        (64, 596, "Start date", "Helv", 11),
-        (64, 556, "Hourly rate", "Helv", 11),
-        (64, 486, "Role", "Helv", 11),
-        (64, 436, "Payment method", "Helv", 11),
+        (64, 688, "Full name", "Helv", 11),
+        (64, 648, "Email", "Helv", 11),
+        (64, 608, "IRD number", "Helv", 11),
+        (64, 568, "Start date", "Helv", 11),
+        (64, 528, "Hourly rate", "Helv", 11),
+        (64, 478, "Role", "Helv", 11),
+        (64, 429, "Payment method", "Helv", 11),
         (272, 429, "Bank transfer", "Helv", 10),
         (382, 429, "Credit card", "Helv", 10),
         (492, 429, "Cheque", "Helv", 10),
-        (92, 377, "I agree to the terms of engagement", "Helv", 11),
+        (92, 376, "I agree to the terms of engagement", "Helv", 11),
         (64, 320, "Complete all fields, add a signature, then save or export a flattened copy.", "Helv", 10),
     ]
     page1_content = pdf.add(pdf.stream("", page_content(p1_lines)))
@@ -265,8 +266,8 @@ def build():
     p2_lines = [
         (64, 792, "DECLARATION", "HeBo", 18),
         (64, 760, "Section 2 · Sign-off", "HeBo", 11),
-        (64, 736, "Printed name", "Helv", 11),
-        (92, 665, "I confirm the information above is correct", "Helv", 11),
+        (64, 708, "Printed name", "Helv", 11),
+        (92, 664, "I confirm the information above is correct", "Helv", 11),
         (64, 620, "Sign below using the Sign tool.", "Helv", 10),
     ]
     page2_content = pdf.add(pdf.stream("", page_content(p2_lines)))

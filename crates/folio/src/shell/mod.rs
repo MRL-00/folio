@@ -94,7 +94,7 @@ impl Default for ShellState {
     fn default() -> Self {
         Self {
             settings_open: false,
-            agent_open: true,
+            agent_open: false,
             applied_theme: None,
             applied_scheme: None,
             notice: None,
@@ -376,6 +376,7 @@ mod tests {
         assert!(state.recents.is_empty(), "recents load off the UI thread");
         assert_eq!(state.layout, Layout::Floating);
         assert_eq!(state.shell.appearance, Some(Appearance::System));
+        assert!(!state.shell.agent_open, "cold launch starts with the agent panel closed");
     }
 
     #[test]

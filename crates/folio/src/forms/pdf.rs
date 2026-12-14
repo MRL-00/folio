@@ -479,6 +479,77 @@ fn field_on_state(doc: &Document, field: &Dictionary) -> String {
         .unwrap_or_else(|| "Yes".to_owned())
 }
 
+fn escape_pdf_literal(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Rewrite a single-line text/dropdown widget's normal appearance stream with the value
+/// vertically centred in its box. Returns false when the widget has no direct `/Rect` or the
+/// value cannot be represented by the simple Helvetica appearance font.
+fn set_centered_text_appearance(doc: &mut Document, id: ObjectId, value: &str) -> bool {
+    if !value.is_ascii() {
+        return false;
+    }
+    let rect = doc
+        .get_dictionary(id)
+        .ok()
+        .and_then(|dict| dict.get(b"Rect").ok().and_then(rect_from_array));
+    let Some([x1, y1, x2, y2]) = rect else {
+        return false;
+    };
+    let w = (x2 - x1).max(1.0);
+    let h = (y2 - y1).max(1.0);
+    let size = (h * 0.46).clamp(9.5, 18.0);
+    let baseline = (h / 2.0 - size * 0.36).max(1.0);
+    let border_w = (w - 0.6).max(0.1);
+    let border_h = (h - 0.6).max(0.1);
+    let text = escape_pdf_literal(value.trim_end());
+    let content = format!(
+        "/Tx BMC q 1 1 1 rg 0 0 {w:.2} {h:.2} re f 0.55 0.55 0.55 RG 0.6 w 0.3 0.3 {border_w:.2} {border_h:.2} re S Q BT /Helv {size:.2} Tf 0.12 0.12 0.12 rg 4 {baseline:.2} Td ({text}) Tj ET EMC"
+    );
+    let mut ap_dict = Dictionary::new();
+    ap_dict.set("Type", Object::Name(b"XObject".to_vec()));
+    ap_dict.set("Subtype", Object::Name(b"Form".to_vec()));
+    ap_dict.set(
+        "BBox",
+        Object::Array(vec![
+            Object::Real(0.0),
+            Object::Real(0.0),
+            Object::Real(w),
+            Object::Real(h),
+        ]),
+    );
+    let mut font = Dictionary::new();
+    font.set("Type", Object::Name(b"Font".to_vec()));
+    font.set("Subtype", Object::Name(b"Type1".to_vec()));
+    font.set("BaseFont", Object::Name(b"Helvetica".to_vec()));
+    font.set("Encoding", Object::Name(b"WinAnsiEncoding".to_vec()));
+    let mut fonts = Dictionary::new();
+    fonts.set("Helv", Object::Dictionary(font));
+    let mut resources = Dictionary::new();
+    resources.set("Font", Object::Dictionary(fonts));
+    ap_dict.set("Resources", Object::Dictionary(resources));
+    let ap_id = doc.add_object(lopdf::Stream::new(ap_dict, content.into_bytes()));
+    let Ok(dict) = doc.get_dictionary_mut(id) else {
+        return false;
+    };
+    let mut ap = Dictionary::new();
+    ap.set("N", Object::Reference(ap_id));
+    dict.set("AP", Object::Dictionary(ap));
+    true
+}
+
 fn patch_form_values(bytes: &[u8], fields: &[Field]) -> Result<Vec<u8>, String> {
     let mut doc = Document::load_mem(bytes).map_err(|e| format!("could not parse PDF: {e}"))?;
     let mut by_name: HashMap<String, ObjectId> = HashMap::new();
@@ -494,6 +565,7 @@ fn patch_form_values(bytes: &[u8], fields: &[Field]) -> Result<Vec<u8>, String> 
         }
     }
 
+    let mut appearances_complete = true;
     for field in fields {
         let Some(&id) = by_name.get(&field.name) else {
             continue;
@@ -507,16 +579,21 @@ fn patch_form_values(bytes: &[u8], fields: &[Field]) -> Result<Vec<u8>, String> 
         match kind {
             FieldKind::Text | FieldKind::Dropdown => {
                 let value = field.current_value();
-                let dict = doc
-                    .get_dictionary_mut(id)
-                    .map_err(|e| format!("could not update field {}: {e}", field.name))?;
-                dict.set("V", encode_pdf_string(&value));
-                if kind == FieldKind::Dropdown {
-                    if let Some(index) = field.options.iter().position(|o| o == &value) {
-                        dict.set("I", Object::Array(vec![Object::Integer(index as i64)]));
-                    } else {
-                        dict.remove(b"I");
+                {
+                    let dict = doc
+                        .get_dictionary_mut(id)
+                        .map_err(|e| format!("could not update field {}: {e}", field.name))?;
+                    dict.set("V", encode_pdf_string(&value));
+                    if kind == FieldKind::Dropdown {
+                        if let Some(index) = field.options.iter().position(|o| o == &value) {
+                            dict.set("I", Object::Array(vec![Object::Integer(index as i64)]));
+                        } else {
+                            dict.remove(b"I");
+                        }
                     }
+                }
+                if !set_centered_text_appearance(&mut doc, id, &value) {
+                    appearances_complete = false;
                 }
             }
             FieldKind::Checkbox => {
@@ -577,7 +654,8 @@ fn patch_form_values(bytes: &[u8], fields: &[Field]) -> Result<Vec<u8>, String> 
         }
     }
 
-    // Ask viewers to regenerate widget appearances from the new values.
+    // Widgets whose appearance we could not rewrite ask viewers to regenerate it instead.
+    let need_appearances = Object::Boolean(!appearances_complete);
     let acro_ref = doc
         .catalog()
         .ok()
@@ -586,13 +664,13 @@ fn patch_form_values(bytes: &[u8], fields: &[Field]) -> Result<Vec<u8>, String> 
         match acro {
             Object::Reference(id) => {
                 if let Ok(dict) = doc.get_dictionary_mut(id) {
-                    dict.set("NeedAppearances", Object::Boolean(true));
+                    dict.set("NeedAppearances", need_appearances);
                 }
             }
             Object::Dictionary(_) => {
                 if let Ok(catalog) = doc.catalog_mut() {
                     if let Ok(Object::Dictionary(acro_dict)) = catalog.get_mut(b"AcroForm") {
-                        acro_dict.set("NeedAppearances", Object::Boolean(true));
+                        acro_dict.set("NeedAppearances", need_appearances);
                     }
                 }
             }
