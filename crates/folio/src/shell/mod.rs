@@ -205,7 +205,12 @@ pub(crate) fn note_system_dark(s: &AppState, cx: &Cx<AppState>) {
 }
 
 pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if crate::forms::on_key(s, ev, tx) { return true; }
+    if crate::forms::on_key(s, ev, tx) {
+        return true;
+    }
+    if crate::markdown::on_key(s, ev, tx) {
+        return true;
+    }
     match ev.key {
         Key::Command('k') => {
             if s.layout == Layout::CommandBar {
@@ -269,6 +274,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Keep native window chrome, title, menus and background startup in step with app state.
 pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = crate::pdf::poll(s, now, tx);
+    changed |= crate::markdown::poll(s, now, tx);
 
     if let Some(data) = files::take_startup(s) {
         files::apply_startup(s, data);

@@ -127,11 +127,16 @@ const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("forms-type-dark", forms::scene_type_dark),
     ("forms-signed-light", forms::scene_signed_light),
     ("forms-signed-dark", forms::scene_signed_dark),
+    ("markdown-rich-read-light", markdown::scene_rich_read_light),
+    ("markdown-rich-read-dark", markdown::scene_rich_read_dark),
+    ("markdown-rich-edit-light", markdown::scene_rich_edit_light),
+    ("markdown-rich-edit-dark", markdown::scene_rich_edit_dark),
 ];
 
 fn setup(s: &mut AppState, wake: rune::Waker) {
     shell::setup(s, wake);
     pdf::setup(s, wake);
+    markdown::setup(s, wake);
 }
 
 fn main() {
@@ -146,6 +151,7 @@ fn main() {
     };
     let app = shell::with_menus(
         App::new(spec)
+            .on_key_capture(markdown::on_key_capture)
             .titlebar(Titlebar::new(40.0))
             .color_scheme(ColorScheme::System)
             .window_options(rune::WindowOptions::default().transparent(true))
@@ -171,7 +177,10 @@ mod tests {
         };
         let mut state = AppState::default();
         scene(&mut state);
-        let mut rt = App::new(spec).with_state(state).headless_runtime((1080.0, 720.0), Env::new(false, 2.0));
+        let mut rt = App::new(spec)
+            .on_key_capture(markdown::on_key_capture)
+            .with_state(state)
+            .headless_runtime((1080.0, 720.0), Env::new(false, 2.0));
         rt.frame(0.0);
         rt
     }

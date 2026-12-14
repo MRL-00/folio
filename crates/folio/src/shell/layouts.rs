@@ -222,7 +222,7 @@ fn sidebar_column(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
     } else {
         side = side
             .child(section_heading("Outline", t))
-            .children(markdown_outline(s, t));
+            .child(crate::markdown::outline(s, _cx));
     }
     side
 }

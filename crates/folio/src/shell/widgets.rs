@@ -102,6 +102,7 @@ fn file_summary(s: &AppState, t: Tokens) -> El {
                 .color(t.fg)
                 .truncate(),
         )
+        .children(crate::markdown::title_dot(s, t))
         .children((!detail.is_empty()).then(|| {
             text(detail).font(TextStyle::new(13.0, 400.0)).color(t.muted)
         }))
