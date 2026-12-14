@@ -1166,6 +1166,86 @@ mod tests {
         );
     }
 
+    fn field_appearance_content(path: &Path, name: &str) -> String {
+        use lopdf::Object;
+        let doc = lopdf::Document::load(path).expect("saved PDF parses");
+        for object in doc.objects.values() {
+            let Ok(dict) = object.as_dict() else {
+                continue;
+            };
+            let Some(Object::String(field_name, _)) = dict.get(b"T").ok() else {
+                continue;
+            };
+            if field_name.as_slice() != name.as_bytes() {
+                continue;
+            }
+            let ap = dict
+                .get(b"AP")
+                .ok()
+                .and_then(|obj| obj.as_dict().ok())
+                .expect("field has an AP dictionary");
+            let Object::Reference(ap_id) = ap.get(b"N").expect("AP/N") else {
+                panic!("AP/N should reference a stream");
+            };
+            let Object::Stream(stream) = doc.get_object(*ap_id).expect("appearance stream") else {
+                panic!("AP/N should be a stream");
+            };
+            return String::from_utf8_lossy(&stream.content).into_owned();
+        }
+        panic!("field {name} not found");
+    }
+
+    #[test]
+    fn saved_text_appearance_is_vertically_centred() {
+        let path = fixture_copy("centred-appearance.pdf");
+        let mut state = open_pdf_state(&path);
+        apply_values(
+            &mut state,
+            &[
+                ("full_name".into(), "Matt List".into()),
+                ("role".into(), "Employee".into()),
+            ],
+        )
+        .unwrap();
+        save_in_place(&mut state).unwrap();
+        let content = field_appearance_content(&path, "full_name");
+        assert!(content.contains("/Helv 11.04 Tf"), "appearance: {content}");
+        assert!(content.contains(" 4 8.03 Td (Matt List) Tj"), "text should sit on the box's vertical midpoint: {content}");
+        let role = field_appearance_content(&path, "role");
+        assert!(role.contains("(Employee)"), "dropdown appearance: {role}");
+
+        // PDFium renders the rewritten appearance with the glyphs centred in the 24 pt box
+        // (top-left y 138..162 on this A4 page), not hugging its top edge.
+        let (top, bottom) = with_pdfium(|pdfium| {
+            let doc = pdfium.load_pdf_from_file(&path, None)?;
+            let page = doc.pages().get(0)?;
+            let config = PdfRenderConfig::new()
+                .set_fixed_size(595, 842)
+                .set_reverse_byte_order(true)
+                .render_form_data(true);
+            let bitmap = page.render_with_config(&config)?;
+            let width = bitmap.width() as usize;
+            let pixels = bitmap.as_rgba_bytes();
+            let mut top = u32::MAX;
+            let mut bottom = 0;
+            for y in 138..162 {
+                for x in 218..330 {
+                    let i = (y as usize * width + x) * 4;
+                    if pixels[i] < 90 && pixels[i + 1] < 90 && pixels[i + 2] < 90 {
+                        top = top.min(y);
+                        bottom = bottom.max(y);
+                    }
+                }
+            }
+            Ok((top, bottom))
+        })
+        .unwrap();
+        assert!(
+            top >= 145 && bottom <= 157 && bottom > top,
+            "saved form text should occupy the box's middle band, got rows {top}..{bottom}"
+        );
+    }
+
     #[test]
     fn flattened_export_has_no_fields_left_and_keeps_a_visible_copy() {
         let path = fixture_copy("flat-src.pdf");
@@ -1278,6 +1358,18 @@ mod tests {
                 .unwrap()
                 .value,
             "Matt List"
+        );
+        let field = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("field-full_name"))
+            .expect("full_name overlay");
+        let caret = field.caret.expect("focused field draws a caret");
+        let field_center = field.rect[1] + field.rect[3] / 2.0;
+        let caret_center = caret[1] + caret[3] / 2.0;
+        assert!(
+            (field_center - caret_center).abs() < 1.5,
+            "filled text should be vertically centred in its box: field centre {field_center}, caret centre {caret_center}"
         );
 
         // Draw and use a signature, place it, then move and resize it.

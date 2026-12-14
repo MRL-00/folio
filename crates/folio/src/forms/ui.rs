@@ -1,8 +1,8 @@
 //! Views for the form overlay, toolbar, signature pad and placeholder test page.
 
 use rune::{
-    Color, Cursor, Cx, Drag, El, Family, Icon, LineCap, Phase, Shape, TextStyle, canvas, col,
-    edit_access, el, icon, row, text, text_input,
+    Align, Color, Cursor, Cx, Drag, El, Family, Icon, LineCap, Phase, Shape, TextStyle, canvas,
+    col, edit_access, el, icon, row, text, text_input,
 };
 
 use crate::shared::tokens::typography;
@@ -172,6 +172,7 @@ pub fn page_overlay(
                     .key(format!("field-{}", field.name))
                     .label(field.label.clone())
                     .single_line()
+                    .align_y(Align::Center)
                     .absolute(x, y)
                     .size(w, h)
                     .px((5.0 * scale).max(3.0))
@@ -413,6 +414,7 @@ pub fn page_overlay(
             .key(format!("free-text-{id}"))
             .label("Free text")
             .single_line()
+            .align_y(Align::Center)
             .placeholder("Type anything…", PAPER_MUTED.alpha(0.65))
             .absolute(x, y)
             .size(w, h)
@@ -900,6 +902,7 @@ fn signature_pad(s: &AppState, inner: &Inner, t: Tokens, view_w: f32) -> El {
             .key("signature-typed")
             .label("Type your signature")
             .single_line()
+            .align_y(Align::Center)
             .placeholder("Type your name", t.muted)
             .w_full()
             .h(40.0)
