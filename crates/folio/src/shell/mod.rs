@@ -205,6 +205,7 @@ pub(crate) fn note_system_dark(s: &AppState, cx: &Cx<AppState>) {
 }
 
 pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::forms::on_key(s, ev, tx) { return true; }
     match ev.key {
         Key::Command('k') => {
             if s.layout == Layout::CommandBar {

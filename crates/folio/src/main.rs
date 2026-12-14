@@ -119,6 +119,14 @@ const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("pdf-search", pdf::scene_search),
     ("pdf-dark", pdf::scene_dark),
     ("pdf-dark-zoom-150", pdf::scene_dark_zoom_150),
+    ("forms-fill-light", forms::scene_fill_light),
+    ("forms-fill-dark", forms::scene_fill_dark),
+    ("forms-pad-light", forms::scene_pad_light),
+    ("forms-pad-dark", forms::scene_pad_dark),
+    ("forms-type-light", forms::scene_type_light),
+    ("forms-type-dark", forms::scene_type_dark),
+    ("forms-signed-light", forms::scene_signed_light),
+    ("forms-signed-dark", forms::scene_signed_dark),
 ];
 
 fn setup(s: &mut AppState, wake: rune::Waker) {

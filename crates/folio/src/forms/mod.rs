@@ -1,189 +1,1435 @@
-//! PDF forms and signing (Part 3). Phase 0 renders the form/signature preview inside the PDF
-//! stub; Part 3 replaces it with real PDFium form fields, free text and signatures.
+//! PDF forms and signing (Part 3): real AcroForm fields read with PDFium, free text,
+//! drawn or typed signatures saved in Rune prefs, save in place / Save As, and flattened
+//! export. The overlay is returned by [`page_overlay`] for the PDF viewer (Part 2) to stack
+//! over each rendered page.
 
-use rune::{Cx, El, TextStyle, col, icon, row, text};
+mod model;
+mod pdf;
+mod ui;
 
-use crate::shared::tokens::typography;
-use crate::shared::{AppState, Tokens, icons, tokens};
+use std::cell::{Ref, RefCell};
+use std::path::{Path, PathBuf};
+
+use rune::prefs::Prefs;
+use rune::{FileDialogOptions, Key, KeyEvent, TextEdit, Tx};
+
+use crate::shared::{AppState, DocumentFile, OpenDocument};
+
+pub use model::{FieldInfo, FieldKind, Signature, SignatureKind};
+pub(crate) use model::{FreeText, Placement};
+#[allow(unused_imports)]
+pub use ui::{page_overlay, toolbar, view};
+
+pub(crate) const PAD_W: f32 = 360.0;
+pub(crate) const PAD_H: f32 = 150.0;
+pub(crate) const PAD_ASPECT: f32 = PAD_W / PAD_H;
+const SIGNATURES_PREF_KEY: &str = "forms.signatures";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Tool {
+    #[default]
+    Plain,
+    Text,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PadMode {
+    #[default]
+    Draw,
+    Type,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DragKind {
+    Move,
+    Resize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DragState {
+    pub id: u64,
+    pub kind: DragKind,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub page_w: f32,
+    pub page_h: f32,
+}
+
+pub(crate) struct Inner {
+    pub doc_path: Option<PathBuf>,
+    pub original: Vec<u8>,
+    pub page_sizes: Vec<(f32, f32)>,
+    pub fields: Vec<model::Field>,
+    pub free_texts: Vec<FreeText>,
+    pub placements: Vec<Placement>,
+    pub signatures: Vec<Signature>,
+    pub undo: Vec<Vec<(String, String)>>,
+    pub next_id: u64,
+    pub load_error: Option<String>,
+}
+
+impl Inner {
+    fn new(signatures: Vec<Signature>) -> Self {
+        Self {
+            doc_path: None,
+            original: Vec::new(),
+            page_sizes: Vec::new(),
+            fields: Vec::new(),
+            free_texts: Vec::new(),
+            placements: Vec::new(),
+            signatures,
+            undo: Vec::new(),
+            next_id: 1,
+            load_error: None,
+        }
+    }
+
+    pub fn next_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+}
 
 pub struct FormsState {
-    pub name: String,
-    pub email: String,
-    pub ird: String,
-    pub start: String,
-    pub rate: String,
+    /// Also flipped by the shell command palette's "Add signature"; mirrors whether a
+    /// signature has been placed on the current document.
     pub signed: bool,
+    pub(crate) tool: Tool,
+    pub(crate) pad_open: bool,
+    pub(crate) pad_mode: PadMode,
+    pub(crate) pad_strokes: Vec<Vec<[f32; 2]>>,
+    pub(crate) pad_typed: TextEdit,
+    pub(crate) placing_signature: Option<String>,
+    pub(crate) selected_placement: Option<u64>,
+    pub(crate) selected_free_text: Option<u64>,
+    pub(crate) open_dropdown: Option<String>,
+    pub(crate) drag: Option<DragState>,
+    pub(crate) notice: Option<String>,
+    pub(crate) inner: RefCell<Inner>,
 }
 
 impl Default for FormsState {
     fn default() -> Self {
-        // Example content for the Phase 0 stub, matching the approved mockup.
+        let signatures = load_signatures_prefs();
         Self {
-            name: "Matt List".to_owned(),
-            email: "matt@example.com".to_owned(),
-            ird: "123-456-789".to_owned(),
-            start: "15 Jan 2027".to_owned(),
-            rate: "$145 / hour".to_owned(),
             signed: false,
+            tool: Tool::Plain,
+            pad_open: false,
+            pad_mode: PadMode::Draw,
+            pad_strokes: Vec::new(),
+            pad_typed: TextEdit::new(""),
+            placing_signature: None,
+            selected_placement: None,
+            selected_free_text: None,
+            open_dropdown: None,
+            drag: None,
+            notice: None,
+            inner: RefCell::new(Inner::new(signatures)),
         }
     }
 }
 
-fn field(label: &str, value: &str, full: bool, t: Tokens) -> El {
-    let mut box_ = row()
-        .h(26.0)
-        .w_full()
-        .px(8.0)
-        .items_center()
-        .radius(5.0)
-        .fill(t.field)
-        .border(1.0, t.line);
-    if value.is_empty() {
-        box_ = box_.child(text("—").font(TextStyle::new(12.5, 450.0)).color(t.muted));
-    } else {
-        box_ = box_.child(text(value).font(TextStyle::new(12.5, 450.0)).color(t.fg));
-    }
-    let cell = col().gap(3.0).min_w(0.0).child(text(label).font(typography::MICRO).color(t.muted)).child(box_);
-    if full { cell.w_full() } else { cell.grow(1.0) }
+fn load_signatures_prefs() -> Vec<Signature> {
+    let prefs = Prefs::open(crate::shell::APP_ID);
+    prefs
+        .get::<String>(SIGNATURES_PREF_KEY)
+        .map(|raw| model::decode_signatures(&raw))
+        .unwrap_or_default()
 }
 
-pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
-    let t = tokens(s.theme.is_dark());
-    let f = &s.forms;
+fn persist_signatures(inner: &Inner) {
+    let mut prefs = Prefs::open(crate::shell::APP_ID);
+    let encoded = model::encode_signatures(&inner.signatures);
+    let _ = prefs.set(SIGNATURES_PREF_KEY, &encoded);
+}
 
-    let grid = col()
-        .key("forms-grid")
-        .w_full()
-        .gap(10.0)
-        .child(
-            row()
-                .w_full()
-                .gap(14.0)
-                .child(field("Contractor full name", &f.name, false, t))
-                .child(field("Email", &f.email, false, t)),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(14.0)
-                .child(field("IRD number", &f.ird, false, t))
-                .child(field("Start date", &f.start, false, t)),
-        )
-        .child(field("Hourly rate", &f.rate, true, t));
+fn pdf_doc_path(state: &AppState) -> Option<PathBuf> {
+    match &state.document {
+        Some(OpenDocument::Pdf(file)) => Some(file.path.clone()),
+        _ => None,
+    }
+}
 
-    let signature = if f.signed {
-        row()
-            .key("forms-signature")
-            .w_full()
-            .pb(6.0)
-            .gap(6.0)
-            .items_center()
-            .child(icon(&icons::CHECK, 14.0).color(t.ink))
-            .child(text("Matt List (stub signature)").font(TextStyle::new(13.0, 500.0)).color(t.ink))
-    } else {
-        row()
-            .key("forms-sign-button")
-            .role("button")
-            .label("Click to sign")
-            .focusable(true)
-            .cursor(rune::Cursor::Pointer)
-            .w_full()
-            .h(44.0)
-            .mb(4.0)
-            .center()
-            .gap(6.0)
-            .radius(6.0)
-            .fill(t.accent_soft)
-            .hover(t.accent_soft.alpha(0.18))
-            .on_press(|s: &mut AppState| s.forms.signed = !s.forms.signed)
-            .child(icon(&icons::PLUS, 14.0).color(t.accent))
-            .child(text("Click to sign").font(TextStyle::new(12.0, 500.0)).color(t.accent))
+fn sync_inner(inner: &mut Inner, path: Option<&Path>) {
+    if inner.doc_path.as_deref() == path {
+        return;
+    }
+    let signatures = inner.signatures.clone();
+    *inner = Inner::new(signatures);
+    inner.doc_path = path.map(Path::to_path_buf);
+    let Some(path) = path else {
+        return;
     };
+    match pdf::read_file(path) {
+        Ok(bytes) => match pdf::load_pdf(&bytes) {
+            Ok(loaded) => {
+                inner.original = bytes;
+                inner.page_sizes = loaded.page_sizes;
+                inner.fields = loaded.fields;
+            }
+            Err(message) => inner.load_error = Some(message),
+        },
+        Err(message) => inner.load_error = Some(message),
+    }
+}
 
-    let sig_row = row()
-        .key("forms-signature-row")
-        .w_full()
-        .mt(18.0)
-        .gap(14.0)
-        .items_end()
-        .child(
-            col()
-                .grow(1.0)
-                .gap(4.0)
-                .child(
-                    col()
-                        .w_full()
-                        .h(52.0)
-                        .justify_end()
-                        .border_sides([0.0, 0.0, 1.0, 0.0], t.muted)
-                        .child(signature),
-                )
-                .child(text("Contractor signature").font(typography::MICRO).color(t.muted)),
+pub(crate) fn inner_ref(state: &AppState) -> Ref<'_, Inner> {
+    let path = pdf_doc_path(state);
+    {
+        let mut inner = state.forms.inner.borrow_mut();
+        sync_inner(&mut inner, path.as_deref());
+    }
+    state.forms.inner.borrow()
+}
+
+pub(crate) fn inner_mut(state: &mut AppState) -> &mut Inner {
+    let path = pdf_doc_path(state);
+    let inner = state.forms.inner.get_mut();
+    sync_inner(inner, path.as_deref());
+    inner
+}
+
+pub(crate) fn effective_page_sizes(state: &AppState) -> Vec<(f32, f32)> {
+    let inner = inner_ref(state);
+    if !inner.page_sizes.is_empty() {
+        return inner.page_sizes.clone();
+    }
+    match &state.document {
+        Some(OpenDocument::Pdf(_)) => vec![(595.0, 842.0)],
+        _ => Vec::new(),
+    }
+}
+
+/// Describe every AcroForm field in the open PDF for the agent (Part 5).
+pub fn fields(state: &AppState) -> Vec<FieldInfo> {
+    inner_ref(state)
+        .fields
+        .iter()
+        .map(|field| field.info())
+        .collect()
+}
+
+/// Fill form fields by name and record one undo step. Unknown names and invalid option
+/// values fail before anything changes.
+pub fn apply_values(state: &mut AppState, values: &[(String, String)]) -> Result<usize, String> {
+    let inner = inner_mut(state);
+    if inner.doc_path.is_none() {
+        return Err("no PDF is open".to_owned());
+    }
+    if inner.original.is_empty() {
+        return Err(inner
+            .load_error
+            .clone()
+            .unwrap_or_else(|| "the PDF could not be read".to_owned()));
+    }
+    let mut plan: Vec<(usize, String)> = Vec::new();
+    for (name, raw) in values {
+        let Some(field_index) = inner.fields.iter().position(|field| field.name == *name) else {
+            return Err(format!("unknown field: {name}"));
+        };
+        let field = &inner.fields[field_index];
+        let value = match field.kind {
+            FieldKind::Text => raw.clone(),
+            FieldKind::Checkbox => {
+                let Some(on) = model::parse_bool(raw) else {
+                    return Err(format!("invalid checkbox value for {name}: {raw}"));
+                };
+                if on {
+                    "true".to_owned()
+                } else {
+                    "false".to_owned()
+                }
+            }
+            FieldKind::Radio => {
+                let Some(option) = match_option(&field.options, raw) else {
+                    return Err(format!("invalid option for {name}: {raw}"));
+                };
+                option
+            }
+            FieldKind::Dropdown => {
+                if let Some(option) = match_option(&field.options, raw) {
+                    option
+                } else if field.editable || field.options.is_empty() {
+                    raw.clone()
+                } else {
+                    return Err(format!("invalid option for {name}: {raw}"));
+                }
+            }
+        };
+        plan.push((field_index, value));
+    }
+    if plan.is_empty() {
+        return Ok(0);
+    }
+    let snapshot: Vec<(String, String)> = inner
+        .fields
+        .iter()
+        .map(|field| (field.name.clone(), field.current_value()))
+        .collect();
+    inner.undo.push(snapshot);
+    let count = plan.len();
+    for (field_index, value) in plan {
+        inner.fields[field_index].set_current_value(&value);
+    }
+    Ok(count)
+}
+
+fn match_option(options: &[String], raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    options
+        .iter()
+        .find(|option| option.as_str() == trimmed)
+        .or_else(|| {
+            options
+                .iter()
+                .find(|option| option.eq_ignore_ascii_case(trimmed))
+        })
+        .cloned()
+}
+
+/// Undo the last value change recorded by [`apply_values`].
+pub fn undo(state: &mut AppState) {
+    let inner = inner_mut(state);
+    let Some(snapshot) = inner.undo.pop() else {
+        return;
+    };
+    for (name, value) in snapshot {
+        if let Some(field) = inner.fields.iter_mut().find(|field| field.name == name) {
+            field.set_current_value(&value);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// User interactions on fields and page objects
+// ---------------------------------------------------------------------------------------------
+
+pub(crate) fn toggle_checkbox(state: &mut AppState, field_index: usize) {
+    let inner = inner_mut(state);
+    if let Some(field) = inner.fields.get_mut(field_index) {
+        let on = field.value != "true";
+        field.value = if on { "true".into() } else { "false".into() };
+    }
+}
+
+pub(crate) fn select_option(state: &mut AppState, field_index: usize, option: String) {
+    let inner = inner_mut(state);
+    if let Some(field) = inner.fields.get_mut(field_index) {
+        field.value = option;
+    }
+}
+
+pub(crate) fn place_free_text(state: &mut AppState, page: usize, x: f32, y: f32) -> u64 {
+    let inner = inner_mut(state);
+    let id = inner.next_id();
+    inner.free_texts.push(FreeText {
+        id,
+        page,
+        x: x.max(4.0),
+        y: y.max(4.0),
+        size: 14.0,
+        edit: TextEdit::new(""),
+    });
+    state.forms.selected_free_text = Some(id);
+    state.forms.selected_placement = None;
+    state.forms.tool = Tool::Plain;
+    id
+}
+
+pub(crate) fn delete_free_text(state: &mut AppState, id: u64) {
+    let inner = inner_mut(state);
+    inner.free_texts.retain(|item| item.id != id);
+    if state.forms.selected_free_text == Some(id) {
+        state.forms.selected_free_text = None;
+    }
+}
+
+pub(crate) fn select_signature_tool(state: &mut AppState) {
+    state.forms.open_dropdown = None;
+    state.forms.selected_placement = None;
+    state.forms.selected_free_text = None;
+    state.forms.signed = false;
+}
+
+pub(crate) fn save_drawn_signature(state: &mut AppState) {
+    let Some((strokes, aspect)) = model::crop_drawn_strokes(&state.forms.pad_strokes, PAD_ASPECT)
+    else {
+        state.forms.notice = Some("Draw a signature first".to_owned());
+        return;
+    };
+    let inner = inner_mut(state);
+    let next = inner
+        .signatures
+        .iter()
+        .filter_map(|sig| sig.id.strip_prefix("sig-")?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let id = format!("sig-{next}");
+    let signature = Signature {
+        id: id.clone(),
+        name: format!("Signature {next}"),
+        kind: SignatureKind::Drawn { strokes, aspect },
+    };
+    inner.signatures.push(signature);
+    persist_signatures(inner);
+    state.forms.placing_signature = Some(id);
+    state.forms.pad_open = false;
+    state.forms.pad_strokes.clear();
+    state.forms.signed = false;
+    state.forms.notice = Some("Click on the page to place your signature".to_owned());
+}
+
+pub(crate) fn save_typed_signature(state: &mut AppState) {
+    let text = state.forms.pad_typed.text.trim().to_owned();
+    if text.is_empty() {
+        state.forms.notice = Some("Type your name first".to_owned());
+        return;
+    }
+    let inner = inner_mut(state);
+    let next = inner
+        .signatures
+        .iter()
+        .filter_map(|sig| sig.id.strip_prefix("sig-")?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let id = format!("sig-{next}");
+    let signature = Signature {
+        id: id.clone(),
+        name: text.clone(),
+        kind: SignatureKind::Typed {
+            text: text.clone(),
+            font: "script".into(),
+        },
+    };
+    inner.signatures.push(signature);
+    persist_signatures(inner);
+    state.forms.placing_signature = Some(id);
+    state.forms.pad_open = false;
+    state.forms.pad_typed.replace_text("");
+    state.forms.signed = false;
+    state.forms.notice = Some("Click on the page to place your signature".to_owned());
+}
+
+pub(crate) fn choose_saved_signature(state: &mut AppState, id: &str) {
+    state.forms.placing_signature = Some(id.to_owned());
+    state.forms.pad_open = false;
+    state.forms.notice = Some("Click on the page to place your signature".to_owned());
+}
+
+pub(crate) fn place_signature(state: &mut AppState, page: usize, x: f32, y: f32) {
+    let Some(id) = state.forms.placing_signature.clone() else {
+        return;
+    };
+    let inner = inner_mut(state);
+    let Some(signature) = inner.signatures.iter().find(|sig| sig.id == id).cloned() else {
+        state.forms.placing_signature = None;
+        return;
+    };
+    let (w, h) = signature.default_size();
+    let page_w = inner.page_sizes.get(page).map(|s| s.0).unwrap_or(595.0);
+    let page_h = inner.page_sizes.get(page).map(|s| s.1).unwrap_or(842.0);
+    let placement_id = inner.next_id();
+    let px = x.clamp(0.0, (page_w - 40.0).max(0.0));
+    let py = y.clamp(0.0, (page_h - 30.0).max(0.0));
+    inner.placements.push(Placement {
+        id: placement_id,
+        page,
+        x: px,
+        y: py,
+        w: w.min(page_w - px).max(40.0),
+        h: h.min(page_h - py).max(20.0),
+        signature,
+    });
+    state.forms.placing_signature = None;
+    state.forms.selected_placement = Some(placement_id);
+    state.forms.selected_free_text = None;
+    state.forms.signed = true;
+    state.forms.notice = None;
+}
+
+pub(crate) fn start_drag(state: &mut AppState, id: u64, kind: DragKind, page_w: f32, page_h: f32) {
+    let inner = inner_mut(state);
+    let Some(placement) = inner.placements.iter().find(|p| p.id == id) else {
+        return;
+    };
+    state.forms.drag = Some(DragState {
+        id,
+        kind,
+        x: placement.x,
+        y: placement.y,
+        w: placement.w,
+        h: placement.h,
+        page_w,
+        page_h,
+    });
+    state.forms.selected_placement = Some(id);
+    state.forms.selected_free_text = None;
+}
+
+pub(crate) fn drag_to(state: &mut AppState, dx: f32, dy: f32, scale: f32) {
+    let Some(drag) = state.forms.drag else {
+        return;
+    };
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let inner = inner_mut(state);
+    let Some(placement) = inner.placements.iter_mut().find(|p| p.id == drag.id) else {
+        return;
+    };
+    match drag.kind {
+        DragKind::Move => {
+            placement.x = (drag.x + dx / scale).clamp(0.0, (drag.page_w - 24.0).max(0.0));
+            placement.y = (drag.y + dy / scale).clamp(0.0, (drag.page_h - 16.0).max(0.0));
+        }
+        DragKind::Resize => {
+            let aspect = (drag.w / drag.h.max(1.0)).max(0.1);
+            let max_w = (drag.page_w - drag.x).max(40.0);
+            let max_h = (drag.page_h - drag.y).max(20.0);
+            let mut new_w = (drag.w + dx / scale).clamp(48.0, max_w);
+            let mut new_h = new_w / aspect;
+            if new_h > max_h {
+                new_h = max_h;
+                new_w = (new_h * aspect).min(max_w);
+            }
+            placement.w = new_w;
+            placement.h = new_h.max(20.0);
+        }
+    }
+}
+
+pub(crate) fn end_drag(state: &mut AppState, cancelled: bool) {
+    if let Some(drag) = state.forms.drag.take() {
+        if cancelled {
+            let inner = inner_mut(state);
+            if let Some(placement) = inner.placements.iter_mut().find(|p| p.id == drag.id) {
+                placement.x = drag.x;
+                placement.y = drag.y;
+                placement.w = drag.w;
+                placement.h = drag.h;
+            }
+        }
+    }
+}
+
+fn delete_selected(state: &mut AppState) -> bool {
+    if let Some(id) = state.forms.selected_placement.take() {
+        let inner = inner_mut(state);
+        inner.placements.retain(|p| p.id != id);
+        state.forms.signed = !inner.placements.is_empty();
+        return true;
+    }
+    if let Some(id) = state.forms.selected_free_text.take() {
+        let inner = inner_mut(state);
+        inner.free_texts.retain(|f| f.id != id);
+        return true;
+    }
+    false
+}
+
+fn close_transient(state: &mut AppState) -> bool {
+    if state.forms.pad_open {
+        state.forms.pad_open = false;
+        state.forms.pad_strokes.clear();
+        return true;
+    }
+    if state.forms.placing_signature.take().is_some() {
+        state.forms.notice = None;
+        return true;
+    }
+    if state.forms.open_dropdown.take().is_some() {
+        return true;
+    }
+    if state.forms.tool != Tool::Plain {
+        state.forms.tool = Tool::Plain;
+        return true;
+    }
+    if state.forms.selected_placement.take().is_some()
+        || state.forms.selected_free_text.take().is_some()
+    {
+        return true;
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------------------------
+// Saving, Save As and flattened export
+// ---------------------------------------------------------------------------------------------
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "document.pdf".to_owned());
+    let tmp = parent.join(format!(".{name}.folio-{}.tmp", std::process::id()));
+    if let Err(err) = std::fs::write(&tmp, bytes) {
+        return Err(format!("could not write {}: {err}", path.display()));
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("could not replace {}: {err}", path.display()));
+    }
+    Ok(())
+}
+
+pub(crate) fn build_current_pdf(state: &AppState, flatten: bool) -> Result<Vec<u8>, String> {
+    let inner = inner_ref(state);
+    if inner.doc_path.is_none() {
+        return Err("no PDF is open".to_owned());
+    }
+    if inner.original.is_empty() {
+        return Err(inner
+            .load_error
+            .clone()
+            .unwrap_or_else(|| "the PDF could not be read".to_owned()));
+    }
+    pdf::build_saved_pdf(
+        &inner.original,
+        &inner.fields,
+        &inner.free_texts,
+        &inner.placements,
+        flatten,
+    )
+}
+
+/// Save the filled PDF in place (⌘S).
+pub(crate) fn save_in_place(state: &mut AppState) -> Result<PathBuf, String> {
+    let path = pdf_doc_path(state).ok_or_else(|| "no PDF is open".to_owned())?;
+    let bytes = build_current_pdf(state, false)?;
+    write_atomic(&path, &bytes)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    state.forms.notice = Some(format!("Saved {name}"));
+    reload_pdf(state);
+    Ok(path)
+}
+
+/// Save a copy of the filled PDF and make it the open document.
+pub(crate) fn save_as(state: &mut AppState, path: &Path) -> Result<(), String> {
+    let bytes = build_current_pdf(state, false)?;
+    write_atomic(path, &bytes)?;
+    if let Some(OpenDocument::Pdf(file)) = &mut state.document {
+        *file = DocumentFile::new(path);
+    }
+    {
+        let inner = inner_mut(state);
+        inner.doc_path = Some(path.to_path_buf());
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    state.forms.notice = Some(format!("Saved {name}"));
+    reload_pdf(state);
+    Ok(())
+}
+
+/// Export a flattened copy: values and placements are page content and no form fields remain.
+pub(crate) fn export_flattened(state: &mut AppState, path: &Path) -> Result<(), String> {
+    let bytes = build_current_pdf(state, true)?;
+    write_atomic(path, &bytes)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    state.forms.notice = Some(format!("Exported flattened copy to {name}"));
+    Ok(())
+}
+
+fn ensure_pdf_extension(path: PathBuf) -> PathBuf {
+    if path.extension().is_none() {
+        let mut with_ext = path;
+        with_ext.set_extension("pdf");
+        with_ext
+    } else {
+        path
+    }
+}
+
+pub(crate) fn save_as_dialog(state: &mut AppState, tx: &mut Tx) {
+    let Some(OpenDocument::Pdf(file)) = &state.document else {
+        state.forms.notice = Some("Open a PDF first".to_owned());
+        return;
+    };
+    let directory = file.path.parent().map(Path::to_path_buf);
+    let file_name = file.title.clone();
+    let options = FileDialogOptions {
+        title: "Save As".into(),
+        directory,
+        file_name: Some(file_name),
+        confirm_label: Some("Save".into()),
+        ..FileDialogOptions::new()
+    }
+    .filter("PDF", &["pdf"]);
+    tx.save_file(options, |s: &mut AppState, result, tx| {
+        match result {
+            Ok(Some(path)) => {
+                let path = ensure_pdf_extension(path);
+                if let Err(err) = save_as(s, &path) {
+                    s.forms.notice = Some(err);
+                }
+            }
+            Ok(None) => {}
+            Err(err) => s.forms.notice = Some(format!("Save dialog error: {err}")),
+        }
+        tx.instant();
+    });
+}
+
+pub(crate) fn export_dialog(state: &mut AppState, tx: &mut Tx) {
+    let Some(OpenDocument::Pdf(file)) = &state.document else {
+        state.forms.notice = Some("Open a PDF first".to_owned());
+        return;
+    };
+    let directory = file.path.parent().map(Path::to_path_buf);
+    let stem = file.title.trim_end_matches(".pdf");
+    let file_name = format!("{stem} - flattened.pdf");
+    let options = FileDialogOptions {
+        title: "Export flattened copy".into(),
+        directory,
+        file_name: Some(file_name),
+        confirm_label: Some("Export".into()),
+        ..FileDialogOptions::new()
+    }
+    .filter("PDF", &["pdf"]);
+    tx.save_file(options, |s: &mut AppState, result, tx| {
+        match result {
+            Ok(Some(path)) => {
+                let path = ensure_pdf_extension(path);
+                if let Err(err) = export_flattened(s, &path) {
+                    s.forms.notice = Some(err);
+                }
+            }
+            Ok(None) => {}
+            Err(err) => s.forms.notice = Some(format!("Export dialog error: {err}")),
+        }
+        tx.instant();
+    });
+}
+
+/// Re-read the saved PDF through the viewer so rendered pages match the saved form values.
+fn reload_pdf(state: &mut AppState) {
+    crate::pdf::reload(state);
+}
+
+/// Global key hook registered by a one-line call in `shell::on_key`.
+pub fn on_key(state: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.is_command('s') && matches!(state.document, Some(OpenDocument::Pdf(_))) {
+        if ev.mods.shift {
+            save_as_dialog(state, tx);
+        } else if let Err(err) = save_in_place(state) {
+            state.forms.notice = Some(err);
+        }
+        return true;
+    }
+    if ev.is_command('e') && ev.mods.shift && matches!(state.document, Some(OpenDocument::Pdf(_))) {
+        export_dialog(state, tx);
+        return true;
+    }
+    if ev.key == Key::Escape && close_transient(state) {
+        return true;
+    }
+    if ev.key == Key::Delete && delete_selected(state) {
+        return true;
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scenes for --snap checks (registered in main.rs)
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+enum Demo {
+    Fill,
+    Pad,
+    PadType,
+    Signed,
+}
+
+fn scene_enter(state: &mut AppState, dark: bool) -> &mut Inner {
+    state.layout = crate::shared::Layout::Floating;
+    state.theme = if dark {
+        crate::shared::ThemeMode::Dark
+    } else {
+        crate::shared::ThemeMode::Light
+    };
+    state.shell.appearance = Some(crate::shell::Appearance::from_theme(state.theme));
+    state.shell.settings_open = false;
+    state.shell.agent_open = false;
+    state.shell.notice = None;
+    state.forms.signed = false;
+    state.forms.tool = Tool::Plain;
+    state.forms.pad_open = false;
+    state.forms.pad_strokes.clear();
+    state.forms.placing_signature = None;
+    state.forms.selected_placement = None;
+    state.forms.selected_free_text = None;
+    state.forms.open_dropdown = None;
+    state.forms.notice = None;
+    state.forms.pad_typed = TextEdit::new("");
+    let path = crate::shared::fixture("Folio intake form.pdf");
+    if state.document.as_ref().map(|d| d.path()) != Some(path.as_path()) {
+        if let Some(document) = OpenDocument::from_path(&path) {
+            crate::shell::present_document(state, document, false);
+        }
+    }
+    let inner = inner_mut(state);
+    let values = [
+        ("full_name", "Matt List"),
+        ("email", "matt@example.com"),
+        ("ird_number", "123-456-789"),
+        ("start_date", "15 Jan 2027"),
+        ("hourly_rate", "$145 / hour"),
+        ("role", "Employee"),
+        ("payment_method", "Card"),
+        ("agree_terms", "true"),
+        ("declaration_name", "Matt List"),
+        ("declaration_confirmed", "true"),
+    ];
+    for (name, value) in values {
+        if let Some(field) = inner.fields.iter_mut().find(|field| field.name == name) {
+            field.set_current_value(value);
+        }
+    }
+    inner
+}
+
+fn demo_signature() -> Signature {
+    Signature {
+        id: "demo-signature".into(),
+        name: "Matt List".into(),
+        kind: SignatureKind::Drawn {
+            strokes: vec![
+                vec![
+                    [0.02, 0.72],
+                    [0.07, 0.28],
+                    [0.14, 0.62],
+                    [0.2, 0.34],
+                    [0.27, 0.66],
+                    [0.34, 0.42],
+                    [0.38, 0.68],
+                    [0.45, 0.58],
+                ],
+                vec![[0.3, 0.62], [0.48, 0.46], [0.66, 0.52], [0.58, 0.7]],
+                vec![
+                    [0.56, 0.32],
+                    [0.7, 0.62],
+                    [0.8, 0.36],
+                    [0.9, 0.58],
+                    [0.98, 0.44],
+                ],
+                vec![[0.12, 0.86], [0.66, 0.82], [0.96, 0.88]],
+            ],
+            aspect: 3.1,
+        },
+    }
+}
+
+fn demo_pad_strokes() -> Vec<Vec<[f32; 2]>> {
+    vec![
+        vec![
+            [0.1, 0.65],
+            [0.18, 0.3],
+            [0.26, 0.64],
+            [0.34, 0.34],
+            [0.4, 0.58],
+        ],
+        vec![[0.36, 0.6], [0.56, 0.44], [0.72, 0.5], [0.64, 0.68]],
+        vec![[0.6, 0.34], [0.74, 0.6], [0.84, 0.36], [0.93, 0.58]],
+    ]
+}
+
+fn scene_apply(state: &mut AppState, dark: bool, demo: Demo) {
+    let inner = scene_enter(state, dark);
+    match demo {
+        Demo::Fill => {}
+        Demo::Pad | Demo::PadType => {
+            if !inner.signatures.iter().any(|s| s.id == "demo-signature") {
+                inner.signatures.push(demo_signature());
+            }
+            state.forms.pad_open = true;
+            state.forms.pad_mode = if matches!(demo, Demo::PadType) {
+                PadMode::Type
+            } else {
+                PadMode::Draw
+            };
+            state.forms.pad_strokes = demo_pad_strokes();
+            state.forms.pad_typed = TextEdit::new(if matches!(demo, Demo::PadType) {
+                "Matt List"
+            } else {
+                ""
+            });
+        }
+        Demo::Signed => {
+            let signature = demo_signature();
+            if !inner.signatures.iter().any(|s| s.id == signature.id) {
+                inner.signatures.push(signature.clone());
+            }
+            let sig_id = inner.next_id();
+            inner.placements.push(Placement {
+                id: sig_id,
+                page: 0,
+                x: 350.0,
+                y: 710.0,
+                w: 170.0,
+                h: 170.0 / 3.1,
+                signature,
+            });
+            let text_id = inner.next_id();
+            inner.free_texts.push(FreeText {
+                id: text_id,
+                page: 0,
+                x: 64.0,
+                y: 716.0,
+                size: 14.0,
+                edit: TextEdit::new("Approved for contract · 14 Dec 2026"),
+            });
+            state.forms.selected_placement = Some(sig_id);
+            state.forms.signed = true;
+        }
+    }
+}
+
+pub fn scene_fill_light(state: &mut AppState) {
+    scene_apply(state, false, Demo::Fill);
+}
+pub fn scene_fill_dark(state: &mut AppState) {
+    scene_apply(state, true, Demo::Fill);
+}
+pub fn scene_pad_light(state: &mut AppState) {
+    scene_apply(state, false, Demo::Pad);
+}
+pub fn scene_pad_dark(state: &mut AppState) {
+    scene_apply(state, true, Demo::Pad);
+}
+pub fn scene_type_light(state: &mut AppState) {
+    scene_apply(state, false, Demo::PadType);
+}
+pub fn scene_type_dark(state: &mut AppState) {
+    scene_apply(state, true, Demo::PadType);
+}
+pub fn scene_signed_light(state: &mut AppState) {
+    scene_apply(state, false, Demo::Signed);
+}
+pub fn scene_signed_dark(state: &mut AppState) {
+    scene_apply(state, true, Demo::Signed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shared::fixture;
+    use crate::shared::pdfium::with_pdfium;
+    use pdfium_render::prelude::*;
+
+    fn fixture_copy(name: &str) -> PathBuf {
+        let src = fixture("Folio intake form.pdf");
+        let dir = std::env::temp_dir().join(format!(
+            "folio-forms-test-{}-{}",
+            std::process::id(),
+            name.replace(['/', ' '], "_")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dst = dir.join(name);
+        std::fs::copy(&src, &dst).unwrap();
+        dst
+    }
+
+    fn open_pdf_state(path: &Path) -> AppState {
+        let mut state = AppState::default();
+        let doc = OpenDocument::from_path(path).unwrap();
+        crate::shell::present_document(&mut state, doc, false);
+        state
+    }
+
+    fn read_values(path: &Path) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        with_pdfium(|pdfium| {
+            let doc = pdfium.load_pdf_from_file(path, None)?;
+            for page in doc.pages().iter() {
+                for annotation in page.annotations().iter() {
+                    let Some(field) = annotation.as_form_field() else {
+                        continue;
+                    };
+                    let name = field.name().unwrap_or_default();
+                    let value = match field {
+                        PdfFormField::Text(t) => t.value().unwrap_or_default(),
+                        PdfFormField::Checkbox(c) => {
+                            if c.is_checked().unwrap_or(false) {
+                                "true".into()
+                            } else {
+                                "false".into()
+                            }
+                        }
+                        PdfFormField::RadioButton(r) => {
+                            if r.is_checked().unwrap_or(false) {
+                                r.group_value().unwrap_or_default()
+                            } else {
+                                String::new()
+                            }
+                        }
+                        PdfFormField::ComboBox(c) => c.value().unwrap_or_default(),
+                        PdfFormField::ListBox(l) => l.value().unwrap_or_default(),
+                        _ => String::new(),
+                    };
+                    if !value.is_empty() {
+                        out.insert(name, value);
+                    }
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        out
+    }
+
+    fn field_count(path: &Path) -> usize {
+        with_pdfium(|pdfium| {
+            let doc = pdfium.load_pdf_from_file(path, None)?;
+            let mut count = 0;
+            for page in doc.pages().iter() {
+                for annotation in page.annotations().iter() {
+                    if annotation.as_form_field().is_some() {
+                        count += 1;
+                    }
+                }
+            }
+            Ok(count)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn reads_the_fixture_fields_with_types_options_and_pages() {
+        let path = fixture("Folio intake form.pdf");
+        let state = open_pdf_state(&path);
+        let fields = fields(&state);
+        let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+        for expected in [
+            "full_name",
+            "email",
+            "ird_number",
+            "start_date",
+            "hourly_rate",
+            "role",
+            "payment_method",
+            "agree_terms",
+            "declaration_name",
+            "declaration_confirmed",
+        ] {
+            assert!(names.contains(&expected), "missing {expected}: {names:?}");
+        }
+        let role = fields.iter().find(|f| f.name == "role").unwrap();
+        assert_eq!(role.kind, FieldKind::Dropdown);
+        assert_eq!(role.options, ["Contractor", "Employee", "Intern"]);
+        let payment = fields.iter().find(|f| f.name == "payment_method").unwrap();
+        assert_eq!(payment.kind, FieldKind::Radio);
+        assert_eq!(payment.options, ["Bank", "Card", "Cheque"]);
+        assert_eq!(payment.page, 0);
+        let email = fields.iter().find(|f| f.name == "email").unwrap();
+        assert_eq!(email.label, "Email address");
+        let declaration = fields
+            .iter()
+            .find(|f| f.name == "declaration_name")
+            .unwrap();
+        assert_eq!(declaration.page, 1);
+    }
+
+    #[test]
+    fn apply_values_undo_and_field_validation() {
+        let path = fixture("Folio intake form.pdf");
+        let mut state = open_pdf_state(&path);
+        let applied = apply_values(
+            &mut state,
+            &[
+                ("full_name".into(), "Matt List".into()),
+                ("email".into(), "matt@example.com".into()),
+                ("ird_number".into(), "123-456-789".into()),
+                ("start_date".into(), "15 Jan 2027".into()),
+                ("hourly_rate".into(), "$145 / hour".into()),
+                ("role".into(), "Employee".into()),
+                ("payment_method".into(), "Card".into()),
+                ("agree_terms".into(), "yes".into()),
+            ],
         )
-        .child(
-            col()
-                .w(120.0)
-                .gap(4.0)
-                .child(
-                    row()
-                        .w_full()
-                        .h(52.0)
-                        .pb(6.0)
-                        .items_end()
-                        .border_sides([0.0, 0.0, 1.0, 0.0], t.muted)
-                        .child(
-                            text(if f.signed { "14 Dec 2026" } else { "" })
-                                .font(TextStyle::new(12.5, 450.0))
-                                .color(t.fg),
-                        ),
-                )
-                .child(text("Date").font(typography::MICRO).color(t.muted)),
+        .unwrap();
+        assert_eq!(applied, 8);
+        let current: HashMap<_, _> = fields(&state)
+            .into_iter()
+            .map(|f| (f.name, f.value))
+            .collect();
+        assert_eq!(current["full_name"], "Matt List");
+        assert_eq!(current["role"], "Employee");
+        assert_eq!(current["payment_method"], "Card");
+        assert_eq!(current["agree_terms"], "true");
+        assert!(apply_values(&mut state, &[("missing".into(), "x".into())]).is_err());
+        assert!(apply_values(&mut state, &[("role".into(), "Astronaut".into())]).is_err());
+        assert_eq!(
+            fields(&state)
+                .into_iter()
+                .find(|f| f.name == "role")
+                .unwrap()
+                .value,
+            "Employee"
+        );
+        undo(&mut state);
+        let after: HashMap<_, _> = fields(&state)
+            .into_iter()
+            .map(|f| (f.name, f.value))
+            .collect();
+        assert_eq!(after["full_name"], "");
+        assert_eq!(after["agree_terms"], "false");
+    }
+
+    #[test]
+    fn save_in_place_reopens_with_pdfium_values() {
+        let path = fixture_copy("saved.pdf");
+        let mut state = open_pdf_state(&path);
+        apply_values(
+            &mut state,
+            &[
+                ("full_name".into(), "Matt List".into()),
+                ("email".into(), "matt@example.com".into()),
+                ("role".into(), "Employee".into()),
+                ("payment_method".into(), "Card".into()),
+                ("agree_terms".into(), "true".into()),
+                ("declaration_name".into(), "Matt List".into()),
+            ],
+        )
+        .unwrap();
+        save_in_place(&mut state).unwrap();
+        let values = read_values(&path);
+        assert_eq!(
+            values.get("full_name").map(String::as_str),
+            Some("Matt List")
+        );
+        assert_eq!(
+            values.get("email").map(String::as_str),
+            Some("matt@example.com")
+        );
+        assert_eq!(values.get("role").map(String::as_str), Some("Employee"));
+        assert_eq!(
+            values.get("payment_method").map(String::as_str),
+            Some("Card")
+        );
+        assert_eq!(values.get("agree_terms").map(String::as_str), Some("true"));
+        assert_eq!(
+            values.get("declaration_name").map(String::as_str),
+            Some("Matt List")
+        );
+        let reopened = open_pdf_state(&path);
+        let fields = fields(&reopened);
+        assert_eq!(
+            fields
+                .iter()
+                .find(|f| f.name == "payment_method")
+                .unwrap()
+                .value,
+            "Card"
+        );
+        assert_eq!(
+            fields.iter().find(|f| f.name == "role").unwrap().value,
+            "Employee"
+        );
+    }
+
+    #[test]
+    fn flattened_export_has_no_fields_left_and_keeps_a_visible_copy() {
+        let path = fixture_copy("flat-src.pdf");
+        let mut state = open_pdf_state(&path);
+        apply_values(
+            &mut state,
+            &[
+                ("full_name".into(), "Matt List".into()),
+                ("email".into(), "matt@example.com".into()),
+                ("role".into(), "Intern".into()),
+                ("payment_method".into(), "Bank".into()),
+                ("agree_terms".into(), "true".into()),
+            ],
+        )
+        .unwrap();
+        {
+            let inner = inner_mut(&mut state);
+            let id = inner.next_id();
+            inner.placements.push(Placement {
+                id,
+                page: 0,
+                x: 350.0,
+                y: 710.0,
+                w: 160.0,
+                h: 52.0,
+                signature: demo_signature(),
+            });
+        }
+        let flat = std::env::temp_dir().join(format!("folio-flat-{}.pdf", std::process::id()));
+        export_flattened(&mut state, &flat).unwrap();
+        assert_eq!(field_count(&flat), 0);
+        assert!(std::fs::metadata(&flat).unwrap().len() > 5000);
+        let _ = std::fs::remove_file(&flat);
+    }
+
+    use std::collections::HashMap;
+
+    fn test_view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
+        use rune::col;
+        let t = crate::shared::tokens(s.theme.is_dark());
+        col()
+            .key("forms-test-root")
+            .w_full()
+            .h_full()
+            .fill(t.bg)
+            .padding(20.0)
+            .gap(12.0)
+            .child(toolbar(s, cx))
+            .child(view(s, cx))
+    }
+
+    fn click_key(rt: &mut rune::Runtime<AppState>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn ui_controls_fill_types_draws_places_moves_resizes_and_saves() {
+        let path = fixture_copy("ui-flow.pdf");
+        let state = open_pdf_state(&path);
+        let mut rt = rune::Runtime::new(
+            state,
+            test_view,
+            (1080.0, 720.0),
+            rune::Env::new(false, 1.0),
+        );
+        rt.frame(0.0);
+
+        click_key(&mut rt, "field-agree_terms");
+        assert_eq!(
+            fields(&rt.state)
+                .into_iter()
+                .find(|f| f.name == "agree_terms")
+                .unwrap()
+                .value,
+            "true"
         );
 
-    col()
-        .key("forms-stub")
-        .w_full()
-        .gap(10.0)
-        .child(grid)
-        .child(sig_row)
-        .child(
-            text("Forms & signing stub · Part 3 fills real PDF fields and signatures")
-                .w_full()
-                .wrap()
-                .font(typography::SMALL)
-                .color(t.muted)
-                .mt(10.0),
-        )
-}
+        click_key(&mut rt, "field-role");
+        assert!(rt.find("dropdown-option-Intern").is_some());
+        click_key(&mut rt, "dropdown-option-Intern");
+        assert_eq!(
+            fields(&rt.state)
+                .into_iter()
+                .find(|f| f.name == "role")
+                .unwrap()
+                .value,
+            "Intern"
+        );
 
-/// Part 2 calls this from the PDF page view to stack form fields and signatures over each page,
-/// with the page's top-left as origin and `scale` converting PDF points to view points.
-/// Part 3 replaces this stub with the real overlay.
-pub fn page_overlay(
-    _state: &AppState,
-    _page_index: usize,
-    _page_size_pt: (f32, f32),
-    _scale: f32,
-) -> Option<El> {
-    None
-}
+        click_key(&mut rt, "field-payment_method-1");
+        assert_eq!(
+            fields(&rt.state)
+                .into_iter()
+                .find(|f| f.name == "payment_method")
+                .unwrap()
+                .value,
+            "Card"
+        );
 
-/// Text and Sign controls shown in the floating pill and sidebar toolbar for PDFs.
-pub fn toolbar(s: &AppState, _cx: &mut Cx<AppState>) -> El {
-    let t = tokens(s.theme.is_dark());
-    row()
-        .key("forms-toolbar")
-        .gap(2.0)
-        .items_center()
-        .child(
-            crate::shared::ui::tool_button("forms-add-text", &icons::PLUS, "Text", false, t)
-                .on_press(|s: &mut AppState| {
-                    // Part 3 opens the free-text tool.
-                    let _ = &mut s.forms;
-                }),
+        click_key(&mut rt, "field-full_name");
+        rt.key(KeyEvent::from(Key::Text("Matt List".into())));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            fields(&rt.state)
+                .into_iter()
+                .find(|f| f.name == "full_name")
+                .unwrap()
+                .value,
+            "Matt List"
+        );
+
+        // Draw and use a signature, place it, then move and resize it.
+        click_key(&mut rt, "forms-sign");
+        let (px, py) = rt.find("signature-pad").unwrap();
+        rt.pointer_down(px - 80.0, py - 10.0);
+        rt.pointer_move(px - 35.0, py + 25.0);
+        rt.pointer_move(px + 25.0, py - 20.0);
+        rt.pointer_move(px + 70.0, py + 8.0);
+        rt.pointer_up(px + 70.0, py + 8.0);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.forms.pad_strokes.is_empty());
+        click_key(&mut rt, "signature-use");
+        assert!(rt.state.forms.placing_signature.is_some());
+        assert!(!rt.state.forms.pad_open);
+        click_key(&mut rt, "forms-sign-layer-0");
+        let placement_id = {
+            let inner = inner_ref(&rt.state);
+            assert_eq!(inner.placements.len(), 1);
+            inner.placements[0].id
+        };
+        let (start_x, _start_y) = {
+            let inner = inner_ref(&rt.state);
+            (inner.placements[0].x, inner.placements[0].y)
+        };
+        let (mx, my) = rt.find(&format!("placement-{placement_id}")).unwrap();
+        rt.pointer_down(mx, my);
+        rt.pointer_move(mx + 40.0, my + 20.0);
+        rt.pointer_up(mx + 40.0, my + 20.0);
+        rt.frame(1.0 / 60.0);
+        let (moved, w_before) = {
+            let inner = inner_ref(&rt.state);
+            (inner.placements[0].x > start_x, inner.placements[0].w)
+        };
+        assert!(moved, "signature moved");
+        assert!(rt.state.forms.selected_placement == Some(placement_id));
+        let (rx, ry) = rt
+            .find(&format!("placement-resize-{placement_id}"))
+            .unwrap();
+        rt.pointer_down(rx, ry);
+        rt.pointer_move(rx + 36.0, ry);
+        rt.pointer_up(rx + 36.0, ry);
+        rt.frame(1.0 / 60.0);
+        let w_after = inner_ref(&rt.state).placements[0].w;
+        assert!(
+            w_after > w_before,
+            "signature resized: {w_before} -> {w_after}"
+        );
+
+        // Add free text anywhere and type into it.
+        click_key(&mut rt, "forms-add-text");
+        click_key(&mut rt, "forms-text-layer-0");
+        assert_eq!(inner_ref(&rt.state).free_texts.len(), 1);
+        rt.key(KeyEvent::from(Key::Text("Hello".into())));
+        rt.frame(1.0 / 60.0);
+        assert!(
+            inner_ref(&rt.state).free_texts[0]
+                .edit
+                .text
+                .contains("Hello")
+        );
+
+        // Typed signature tab and persistence in Rune prefs.
+        click_key(&mut rt, "forms-sign");
+        click_key(&mut rt, "signature-tab-type");
+        click_key(&mut rt, "signature-typed");
+        rt.key(KeyEvent::from(Key::Text("Matt List".into())));
+        rt.frame(1.0 / 60.0);
+        click_key(&mut rt, "signature-use-typed");
+        assert!(rt.state.forms.placing_signature.is_some());
+        let has_typed = inner_ref(&rt.state).signatures.iter().any(
+            |sig| matches!(&sig.kind, SignatureKind::Typed { text, .. } if text == "Matt List"),
+        );
+        assert!(has_typed);
+        assert!(!FormsState::default().inner.borrow().signatures.is_empty());
+
+        // Save in place from the toolbar and read the values back with PDFium.
+        click_key(&mut rt, "forms-save");
+        let values = read_values(&path);
+        assert_eq!(
+            values.get("full_name").map(String::as_str),
+            Some("Matt List")
+        );
+        assert_eq!(values.get("role").map(String::as_str), Some("Intern"));
+        assert_eq!(
+            values.get("payment_method").map(String::as_str),
+            Some("Card")
+        );
+        assert_eq!(values.get("agree_terms").map(String::as_str), Some("true"));
+    }
+
+    #[test]
+    fn keyboard_shortcuts_save_save_as_and_export_flattened_with_dialogs() {
+        let path = fixture_copy("shortcuts.pdf");
+        let mut state = open_pdf_state(&path);
+        apply_values(
+            &mut state,
+            &[
+                ("full_name".into(), "Matt List".into()),
+                ("agree_terms".into(), "true".into()),
+            ],
         )
-        .child(
-            crate::shared::ui::tool_button("forms-sign", &icons::FILE, "Sign", s.forms.signed, t)
-                .on_press(|s: &mut AppState| s.forms.signed = !s.forms.signed),
-        )
+        .unwrap();
+        let spec = rune::AppSpec::<AppState> {
+            min_size: Some((760.0, 520.0)),
+            scenes: &[],
+            on_key: Some(crate::shell::on_key),
+            poll: Some(crate::shell::poll),
+            ..rune::AppSpec::new(
+                "Folio",
+                (1080.0, 720.0),
+                crate::shell::initial_state,
+                test_view,
+            )
+        };
+        let mut rt = rune::App::new(spec)
+            .with_state(state)
+            .headless_runtime((1080.0, 720.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+
+        rt.key(KeyEvent {
+            key: Key::Command('s'),
+            mods: rune::Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            read_values(&path).get("full_name").map(String::as_str),
+            Some("Matt List")
+        );
+
+        let save_as = path.parent().unwrap().join("saved-as.pdf");
+        rt.key(KeyEvent {
+            key: Key::Command('s'),
+            mods: rune::Mods {
+                shift: true,
+                ..rune::Mods::default()
+            },
+        });
+        rt.frame(1.0 / 60.0);
+        let (kind, options) = rt.file_dialog().map(|(k, o)| (k, o.clone())).unwrap();
+        assert_eq!(kind, rune::FileDialogKind::Save);
+        assert_eq!(options.title, "Save As");
+        rt.resolve_save_file_dialog(Some(rune::SaveFileChoice {
+            path: save_as.clone(),
+            filter_index: None,
+        }))
+        .unwrap();
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            read_values(&save_as).get("full_name").map(String::as_str),
+            Some("Matt List")
+        );
+        assert_eq!(
+            rt.state.document.as_ref().map(|d| d.path()),
+            Some(save_as.as_path())
+        );
+
+        let flat = path.parent().unwrap().join("flattened.pdf");
+        rt.key(KeyEvent {
+            key: Key::Command('e'),
+            mods: rune::Mods {
+                shift: true,
+                ..rune::Mods::default()
+            },
+        });
+        rt.frame(1.0 / 60.0);
+        let (kind, options) = rt.file_dialog().map(|(k, o)| (k, o.clone())).unwrap();
+        assert_eq!(kind, rune::FileDialogKind::Save);
+        assert_eq!(options.title, "Export flattened copy");
+        rt.resolve_save_file_dialog(Some(rune::SaveFileChoice {
+            path: flat.clone(),
+            filter_index: None,
+        }))
+        .unwrap();
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert!(flat.is_file());
+        assert_eq!(field_count(&flat), 0);
+    }
 }
