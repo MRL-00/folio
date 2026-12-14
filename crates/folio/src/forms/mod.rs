@@ -1389,7 +1389,16 @@ mod tests {
         click_key(&mut rt, "signature-use");
         assert!(rt.state.forms.placing_signature.is_some());
         assert!(!rt.state.forms.pad_open);
-        click_key(&mut rt, "forms-sign-layer-0");
+        // Drop near the top of the page so the resize handle stays inside the window.
+        let layer = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("forms-sign-layer-0"))
+            .expect("signature layer");
+        let (lx, ly) = (layer.rect[0] + layer.rect[2] / 2.0, layer.rect[1].max(0.0) + 160.0);
+        rt.pointer_down(lx, ly);
+        rt.pointer_up(lx, ly);
+        rt.frame(1.0 / 60.0);
         let placement_id = {
             let inner = inner_ref(&rt.state);
             assert_eq!(inner.placements.len(), 1);

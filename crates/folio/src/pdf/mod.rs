@@ -28,6 +28,10 @@ pub(super) const ROW_PAD_TOP: f32 = 16.0;
 pub(super) const ROW_PAD_BOTTOM: f32 = 20.0;
 /// Space kept clear under the last page so the floating toolbar never sits on it.
 pub(super) const TOOLBAR_CLEARANCE: f32 = 72.0;
+/// Widest a page gets at Fit Width, so wide windows keep a comfortable reading measure.
+pub(super) const READING_WIDTH: f32 = 740.0;
+/// Canvas left on each side of a page at Fit Width.
+pub(super) const SIDE_MARGIN: f32 = 40.0;
 pub(super) const ROW_EXTRA: f32 = ROW_PAD_TOP + ROW_PAD_BOTTOM;
 pub(super) const THUMB_WIDTH: f32 = 128.0;
 pub(super) const THUMB_FOOTER: f32 = 26.0;
@@ -45,7 +49,7 @@ pub enum ZoomMode {
     #[default]
     Manual,
     FitWidth,
-    /// The whole current page fits the viewport above the floating toolbar. New PDFs open here.
+    /// The whole current page fits the viewport above the floating toolbar.
     FitPage,
 }
 
@@ -245,7 +249,7 @@ impl PdfState {
 pub fn open_file(state: &mut PdfState, path: &Path) {
     state.path = Some(path.to_path_buf());
     state.current_page = 1;
-    state.zoom_mode = ZoomMode::FitPage;
+    state.zoom_mode = ZoomMode::FitWidth;
     state.search.open = false;
     state.search.query = TextEdit::new("");
     state.search.matches.clear();
@@ -532,7 +536,7 @@ pub(super) fn fit_zoom(pdf: &PdfState, page_index: usize, mode: ZoomMode) -> f32
         .get(page_index)
         .map(|page| (page.width_pt, page.height_pt))
         .unwrap_or_else(|| (pdf.max_page_width(), pdf.max_page_width() * 1.414));
-    let by_width = (pdf.viewport.0 - 48.0).max(120.0) / width.max(1.0);
+    let by_width = (pdf.viewport.0 - 2.0 * SIDE_MARGIN).clamp(120.0, READING_WIDTH) / width.max(1.0);
     let zoom = match mode {
         ZoomMode::Manual => pdf.zoom,
         ZoomMode::FitWidth => by_width,
@@ -897,12 +901,11 @@ mod tests {
         });
         rt.frame(0.0);
         pump_settle(&mut rt);
-        // A new PDF opens fitted: the whole first page sits above the floating toolbar.
-        assert_eq!(rt.state.pdf.zoom_mode, ZoomMode::FitPage);
+        // A new PDF opens at a reading width: margins on each side, capped on wide windows.
+        assert_eq!(rt.state.pdf.zoom_mode, ZoomMode::FitWidth);
         let first = rt.state.pdf.pages[0];
-        let room = rt.state.pdf.viewport.1 - ROW_PAD_TOP - TOOLBAR_CLEARANCE;
-        assert!(first.height_pt * rt.state.pdf.zoom <= room + 0.5);
-        assert!(first.height_pt * rt.state.pdf.zoom >= room - 0.5 || first.width_pt * rt.state.pdf.zoom >= rt.state.pdf.viewport.0 - 48.5);
+        let want = (rt.state.pdf.viewport.0 - 2.0 * SIDE_MARGIN).min(READING_WIDTH);
+        assert!((first.width_pt * rt.state.pdf.zoom - want).abs() < 0.5);
         rt.key(KeyEvent { key: Key::Command('0'), mods: cmd_mods() });
         rt.frame(1.0 / 60.0);
 
@@ -935,6 +938,10 @@ mod tests {
 
         click(&mut rt, "pdf-fit-page");
         assert_eq!(rt.state.pdf.zoom_mode, ZoomMode::FitPage);
+        let room = rt.state.pdf.viewport.1 - ROW_PAD_TOP - TOOLBAR_CLEARANCE;
+        assert!(first.height_pt * rt.state.pdf.zoom <= room + 0.5);
+        click(&mut rt, "pdf-fit-page");
+        assert_eq!(rt.state.pdf.zoom_mode, ZoomMode::FitWidth);
     }
 
     #[test]

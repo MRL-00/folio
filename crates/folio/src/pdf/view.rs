@@ -13,7 +13,7 @@ use crate::shared::{AppState, Layout, OpenDocument, ThemeMode, Tokens, icons, to
 use super::render::scale_bucket;
 use super::{
     MAX_ZOOM, MIN_ZOOM, PdfStatus, ROW_EXTRA, ROW_PAD_BOTTOM, ROW_PAD_TOP, THUMB_FOOTER,
-    THUMB_WIDTH, TOOLBAR_CLEARANCE, ZoomMode, actual_size, apply_zoom, fit_page, fit_zoom, go_to_page,
+    THUMB_WIDTH, TOOLBAR_CLEARANCE, ZoomMode, actual_size, apply_zoom, fit_page, fit_width, fit_zoom, go_to_page,
     request_visible_pages, update_search_matches, zoom_in, zoom_out,
 };
 
@@ -128,6 +128,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .key("pdf-body")
             .w_full()
             .grow(1.0)
+            .min_w(0.0)
             .min_h(0.0)
             .child(
                 col()
@@ -142,13 +143,14 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             )
             .child(pane)
     } else {
-        row().key("pdf-body").w_full().grow(1.0).min_h(0.0).child(pane)
+        row().key("pdf-body").w_full().grow(1.0).min_w(0.0).min_h(0.0).child(pane)
     };
 
     let mut root = col()
         .key("pdf-view")
         .w_full()
         .h_full()
+        .min_w(0.0)
         .min_h(0.0)
         .on_magnify(|s: &mut AppState, ev: MagnifyEvent, _tx: &mut Tx| {
             if ev.delta.is_finite() {
@@ -158,10 +160,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             true
         })
         .on_smart_magnify(|s: &mut AppState, _x: f32, _y: f32, _tx: &mut Tx| {
-            if s.pdf.zoom_mode == ZoomMode::FitPage {
+            if s.pdf.zoom_mode.follows_viewport() {
                 actual_size(s);
             } else {
-                fit_page(s);
+                fit_width(s);
             }
             true
         });
@@ -372,11 +374,8 @@ pub fn pill_controls(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let ink = if dark { t.fg.alpha(0.86) } else { t.muted };
     let count = s.pdf.pages.len().max(1);
     let page = s.pdf.current_page.clamp(1, count);
-    let zoom_label = if s.pdf.zoom_mode == ZoomMode::FitPage {
-        "Fit".to_owned()
-    } else {
-        format!("{}%", s.pdf.zoom_percent)
-    };
+    let zoom_label = format!("{}%", s.pdf.zoom_percent);
+    let fit_label = if s.pdf.zoom_mode == ZoomMode::FitPage { "Fit width" } else { "Fit page" };
     row()
         .key("pdf-pill-controls")
         .gap(2.0)
@@ -407,9 +406,12 @@ pub fn pill_controls(s: &AppState, _cx: &mut Cx<AppState>) -> El {
                 .on_press(|s: &mut AppState| zoom_out(s)),
         )
         .child(
-            compact_text_button("pdf-fit-page", &zoom_label, "Fit page", ink, t)
-                .min_w(40.0)
-                .on_press(|s: &mut AppState| fit_page(s)),
+            compact_text_button("pdf-fit-page", &zoom_label, fit_label, ink, t)
+                .min_w(44.0)
+                .help("Switch between fitting the width and the whole page")
+                .on_press(|s: &mut AppState| {
+                    if s.pdf.zoom_mode == ZoomMode::FitPage { fit_width(s) } else { fit_page(s) }
+                }),
         )
         .child(
             crate::shared::ui::icon_button_colored("pdf-zoom-in", &icons::PLUS, "Zoom in", ink, t)
