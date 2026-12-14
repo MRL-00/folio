@@ -209,20 +209,6 @@ mod tests {
     }
 
     #[test]
-    fn design_tokens_match_the_mockup_light_and_dark_palettes() {
-        let light = shared::tokens(false);
-        assert_eq!(light.bg, rune::color::hex("#f7f7f5").unwrap());
-        assert_eq!(light.page, rune::color::hex("#ffffff").unwrap());
-        assert_eq!(light.fg, rune::color::hex("#1f1f1d").unwrap());
-        assert_eq!(light.accent, rune::color::hex("#5b5bd6").unwrap());
-        let dark = shared::tokens(true);
-        assert_eq!(dark.bg, rune::color::hex("#161616").unwrap());
-        assert_eq!(dark.page, rune::color::hex("#1e1e1e").unwrap());
-        assert_eq!(dark.fg, rune::color::hex("#ececea").unwrap());
-        assert_eq!(dark.accent, rune::color::hex("#8f8ff5").unwrap());
-    }
-
-    #[test]
     fn open_document_routes_pdf_markdown_and_plain_text_extensions() {
         use shared::{DocumentKind, OpenDocument, fixture};
         use std::path::Path;

@@ -32,6 +32,12 @@ pub static ARROW_UP_RIGHT: Icon = Icon {
     body: r#"<path d="M11 9.56V5H6.44M11 5L5 11" stroke="currentColor"/>"#,
 };
 
+pub static SHARE: Icon = Icon {
+    name: "folio-share",
+    view: 16.0,
+    body: r#"<path d="M8 2V10M5 5L8 2L11 5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 9.5V13.5H13.5V9.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 pub static SPARKLE: Icon = Icon {
     name: "folio-sparkle",
     view: 16.0,

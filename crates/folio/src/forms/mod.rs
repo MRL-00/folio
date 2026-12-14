@@ -17,7 +17,7 @@ use crate::shared::{AppState, DocumentFile, OpenDocument};
 
 pub use model::{FieldInfo, FieldKind, Signature, SignatureKind};
 pub(crate) use model::{FreeText, Placement};
-pub use ui::{page_overlay, toolbar};
+pub use ui::{page_overlay, share_menu, toolbar, tools};
 
 pub(crate) const PAD_W: f32 = 360.0;
 pub(crate) const PAD_H: f32 = 150.0;

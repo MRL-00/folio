@@ -1,4 +1,4 @@
-//! Folio's design tokens, matching the approved light and dark layouts mockup.
+//! Folio's design tokens, matching the approved redesign mockup.
 
 use rune::color;
 use rune::Color;
@@ -29,48 +29,52 @@ pub struct Tokens {
     pub page_shadow: Color,
     pub track: Color,
     pub scrim: Color,
+    /// Fill behind the user's own messages in the agent sheet.
+    pub bubble: Color,
 }
 
 pub fn tokens(dark: bool) -> Tokens {
     if dark {
         Tokens {
-            bg: hex("#161616"),
-            page: hex("#1e1e1e"),
-            fg: hex("#ececea"),
-            muted: hex("#8d8d88"),
+            bg: hex("#1c1c1e"),
+            page: hex("#232325"),
+            fg: hex("#f2f2f7"),
+            muted: hex("#98989f"),
             line: Color::WHITE.alpha(0.08),
-            hover: Color::WHITE.alpha(0.06),
-            accent: hex("#8f8ff5"),
-            accent_soft: hex("#8f8ff5").alpha(0.14),
-            glass: hex("#282828").alpha(0.70),
-            field: hex("#8f8ff5").alpha(0.08),
+            hover: Color::WHITE.alpha(0.07),
+            accent: hex("#78a2ff"),
+            accent_soft: hex("#78a2ff").alpha(0.15),
+            glass: hex("#2c2c30").alpha(0.86),
+            field: hex("#2f6fed").alpha(0.07),
             ink: hex("#b9c3ff"),
             accent_fg: hex("#111111"),
             glass_border: Color::WHITE.alpha(0.12),
-            pill_shadow: Color::BLACK.alpha(0.60),
-            page_shadow: Color::BLACK.alpha(0.35),
+            pill_shadow: Color::BLACK.alpha(0.55),
+            page_shadow: Color::BLACK.alpha(0.55),
             track: Color::WHITE.alpha(0.07),
             scrim: Color::BLACK.alpha(0.45),
+            bubble: Color::WHITE.alpha(0.08),
         }
     } else {
         Tokens {
-            bg: hex("#f7f7f5"),
+            bg: hex("#f3f2ef"),
             page: hex("#ffffff"),
-            fg: hex("#1f1f1d"),
-            muted: hex("#8b8b86"),
-            line: Color::BLACK.alpha(0.07),
-            hover: Color::BLACK.alpha(0.045),
-            accent: hex("#5b5bd6"),
-            accent_soft: hex("#5b5bd6").alpha(0.10),
-            glass: hex("#ffffff").alpha(0.72),
-            field: hex("#5b5bd6").alpha(0.06),
-            ink: hex("#1d2a6b"),
+            fg: hex("#1d1d1f"),
+            muted: hex("#86868b"),
+            line: Color::BLACK.alpha(0.08),
+            hover: Color::BLACK.alpha(0.05),
+            accent: hex("#2f6fed"),
+            accent_soft: hex("#2f6fed").alpha(0.10),
+            glass: hex("#ffffff").alpha(0.80),
+            field: hex("#2f6fed").alpha(0.055),
+            ink: hex("#18306e"),
             accent_fg: Color::WHITE,
-            glass_border: Color::BLACK.alpha(0.12),
-            pill_shadow: Color::BLACK.alpha(0.30),
-            page_shadow: Color::BLACK.alpha(0.18),
+            glass_border: Color::BLACK.alpha(0.10),
+            pill_shadow: Color::BLACK.alpha(0.20),
+            page_shadow: Color::BLACK.alpha(0.16),
             track: Color::BLACK.alpha(0.06),
             scrim: Color::BLACK.alpha(0.28),
+            bubble: Color::BLACK.alpha(0.055),
         }
     }
 }

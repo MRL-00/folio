@@ -76,6 +76,46 @@ fn page_paper_tokens() -> Tokens {
 
 /// Text and Sign controls, plus save/export, shown in the floating pill and sidebar toolbar
 /// for PDFs.
+/// Text and Sign only; the floating layout keeps saving in the top-right share menu.
+pub fn tools(s: &AppState) -> El {
+    let t = tokens(s.theme.is_dark());
+    let text_active = s.forms.tool == Tool::Text;
+    let sign_active = s.forms.pad_open || s.forms.placing_signature.is_some();
+    row()
+        .key("forms-tools")
+        .gap(2.0)
+        .items_center()
+        .child(
+            tool_button("forms-add-text", &icons::PLUS, "Text", text_active, t)
+                .help("Add free text: click anywhere on the page")
+                .on_press(super::add_text),
+        )
+        .child(
+            tool_button("forms-sign", &SIGN_ICON, "Sign", sign_active, t)
+                .help("Draw or type a signature, or reuse a saved one")
+                .on_press(super::toggle_signature),
+        )
+}
+
+/// Opens the native Save / Save As / Export menu under the element keyed `anchor`.
+pub fn share_menu(tx: &mut rune::Tx, anchor: &str) {
+    let menu = rune::PopupMenu::new()
+        .item(rune::PopupItem::new("save", "Save").key_equivalent("mod+s".parse().unwrap()))
+        .item(rune::PopupItem::new("save-as", "Save As…").key_equivalent("mod+shift+s".parse().unwrap()))
+        .separator()
+        .item(rune::PopupItem::new("export", "Export Flattened Copy…").key_equivalent("mod+shift+e".parse().unwrap()));
+    tx.popup_menu(menu, anchor.to_string(), |s: &mut AppState, picked, tx| match picked {
+        Some("save") => {
+            if let Err(err) = save_in_place(s) {
+                s.forms.notice = Some(err);
+            }
+        }
+        Some("save-as") => save_as_dialog(s, tx),
+        Some("export") => export_dialog(s, tx),
+        _ => {}
+    });
+}
+
 pub fn toolbar(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let t = tokens(s.theme.is_dark());
     let text_active = s.forms.tool == Tool::Text;

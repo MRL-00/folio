@@ -551,16 +551,12 @@ fn reserved_bottom(s: &AppState) -> f32 {
     if s.layout == Layout::Floating { 64.0 } else { 12.0 }
 }
 
-fn page_card(t: Tokens) -> El {
+fn page_card() -> El {
     col()
         .key("markdown-page")
         .w_full()
         .max_w(CONTENT_WIDTH)
         .gap(0.0)
-        .fill(t.page)
-        .radius(4.0)
-        .border(1.0, t.line)
-        .shadow(0.0, 12.0, t.page_shadow)
 }
 
 fn resolve_image_path(base_dir: &Path, src: &str) -> Option<PathBuf> {
@@ -714,7 +710,7 @@ fn read_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
         .pt(0.0)
         .pb(bottom_pad)
         .child(
-            page_card(t)
+            page_card()
                 .min_h(card_min_h)
                 .px(40.0)
                 .pt(30.0)
@@ -777,7 +773,7 @@ fn edit_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
     let editor_el = editor.build(&k).key("markdown-editor");
     let title = if s.markdown.plain_text { "PLAIN TEXT" } else { "MARKDOWN · SOURCE" };
 
-    let card = page_card(t)
+    let card = page_card()
         .h(card_h)
         .px(24.0)
         .pt(18.0)

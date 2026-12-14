@@ -686,14 +686,14 @@ fn message_view(message: &Message, provider: Provider, t: Tokens) -> El {
                     .max_w(232.0)
                     .px(10.0)
                     .py(7.0)
-                    .corners([12.0, 12.0, 4.0, 12.0])
-                    .fill(t.accent)
+                    .corners([14.0, 14.0, 4.0, 14.0])
+                    .fill(t.bubble)
                     .child(
                         text(message.text.as_str())
                             .wrap()
                             .max_w_full()
                             .font(TextStyle::new(12.5, 450.0).lh(18.0))
-                            .color(t.accent_fg),
+                            .color(t.fg),
                     ),
             ),
         Role::Assistant => {
@@ -788,17 +788,13 @@ fn applied_chip(message_id: u64, applied: &Applied, t: Tokens) -> El {
         .role("status")
         .w_fit()
         .max_w_full()
-        .px(8.0)
-        .py(4.0)
-        .radius(7.0)
-        .gap(6.0)
+        .gap(8.0)
         .items_center()
-        .fill(t.accent_soft)
-        .child(icon(&icons::CHECK, 12.0).color(t.accent))
+        .child(icon(&icons::CHECK, 12.0).color(t.fg))
         .child(
             text(applied.label.as_str())
-                .font(TextStyle::new(11.5, 500.0))
-                .color(t.accent),
+                .font(TextStyle::new(12.0, 500.0))
+                .color(t.fg),
         );
     if applied.undoable {
         chip = chip.child(
@@ -819,8 +815,8 @@ fn applied_chip(message_id: u64, applied: &Applied, t: Tokens) -> El {
                 })
                 .child(
                     text("Undo")
-                        .font(TextStyle::new(11.5, 500.0))
-                        .color(t.muted),
+                        .font(TextStyle::new(12.0, 500.0))
+                        .color(t.accent),
                 ),
         );
     } else if applied.undone {

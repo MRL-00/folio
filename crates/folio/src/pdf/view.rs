@@ -13,7 +13,7 @@ use crate::shared::{AppState, Layout, OpenDocument, ThemeMode, Tokens, icons, to
 use super::render::scale_bucket;
 use super::{
     MAX_ZOOM, MIN_ZOOM, PdfStatus, ROW_EXTRA, ROW_PAD_BOTTOM, ROW_PAD_TOP, THUMB_FOOTER,
-    THUMB_WIDTH, ZoomMode, actual_size, apply_zoom, fit_width, fit_zoom_for, go_to_page,
+    THUMB_WIDTH, TOOLBAR_CLEARANCE, ZoomMode, actual_size, apply_zoom, fit_page, fit_zoom, go_to_page,
     request_visible_pages, update_search_matches, zoom_in, zoom_out,
 };
 
@@ -93,8 +93,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             {
                 s.pdf.viewport = (width, height);
                 changed = true;
-                if s.pdf.zoom_mode == ZoomMode::FitWidth && width > 0.0 {
-                    let next = fit_zoom_for(&s.pdf, s.pdf.current_page.saturating_sub(1));
+                if s.pdf.zoom_mode.follows_viewport() && width > 0.0 {
+                    let next =
+                        fit_zoom(&s.pdf, s.pdf.current_page.saturating_sub(1), s.pdf.zoom_mode);
                     if (s.pdf.zoom - next).abs() > 0.001 {
                         s.pdf.zoom = next;
                         s.pdf.zoom_percent = (next * 100.0).round().clamp(1.0, 10000.0) as u32;
@@ -111,7 +112,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 request_visible_pages(s);
             }
         })
-        .child(rows);
+        .child(rows)
+        .child(el().key("pdf-toolbar-clearance").w(content_w).h(TOOLBAR_CLEARANCE));
 
     let pane = col()
         .key("pdf-main-pane")
@@ -156,10 +158,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             true
         })
         .on_smart_magnify(|s: &mut AppState, _x: f32, _y: f32, _tx: &mut Tx| {
-            if s.pdf.zoom_mode == ZoomMode::FitWidth {
+            if s.pdf.zoom_mode == ZoomMode::FitPage {
                 actual_size(s);
             } else {
-                fit_width(s);
+                fit_page(s);
             }
             true
         });
@@ -185,14 +187,14 @@ fn page_row(
     let row_h = display_h + ROW_EXTRA;
     let pixels = s.pdf.cache.best_for(page_index, bucket, false);
 
+    // PDF pages are paper: white in both appearances, lifted off the canvas by a soft shadow.
     let mut card = el()
         .key(format!("pdf-page-{page_index}"))
         .size(display_w, display_h)
-        .fill(t.page)
-        .border(1.0, t.line)
-        .radius(3.0)
-        .clip_rounded(3.0)
-        .shadow(0.0, 10.0, t.page_shadow);
+        .fill(Color::WHITE)
+        .radius(2.0)
+        .clip_rounded(2.0)
+        .shadow(6.0, 28.0, t.page_shadow);
     if let Some(pixels) = pixels {
         card = card.child(
             el()
@@ -200,6 +202,14 @@ fn page_row(
                 .size(display_w, display_h)
                 .pixels(&pixels),
         );
+        if s.theme.is_dark() {
+            // Take the glare off white paper in dark mode without changing its colours.
+            card = card.child(
+                el().key(format!("pdf-dim-{page_index}"))
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .fill(Color::BLACK.alpha(0.07)),
+            );
+        }
     } else {
         card = card.child(
             col()
@@ -362,6 +372,11 @@ pub fn pill_controls(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let ink = if dark { t.fg.alpha(0.86) } else { t.muted };
     let count = s.pdf.pages.len().max(1);
     let page = s.pdf.current_page.clamp(1, count);
+    let zoom_label = if s.pdf.zoom_mode == ZoomMode::FitPage {
+        "Fit".to_owned()
+    } else {
+        format!("{}%", s.pdf.zoom_percent)
+    };
     row()
         .key("pdf-pill-controls")
         .gap(2.0)
@@ -380,57 +395,32 @@ pub fn pill_controls(s: &AppState, _cx: &mut Cx<AppState>) -> El {
             }),
         )
         .child(
-            compact_text_button("pdf-prev-page", "‹", "Previous page", ink, t)
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    let target = s.pdf.current_page.saturating_sub(2);
-                    go_to_page(s, target, tx);
-                }),
-        )
-        .child(
             text(format!("{page} / {count}"))
                 .key("pdf-page-label")
-                .px(5.0)
-                .font(TextStyle::new(11.5, 450.0).features("'tnum' 1"))
+                .px(6.0)
+                .font(TextStyle::new(12.0, 450.0).features("'tnum' 1"))
                 .color(ink),
         )
-        .child(
-            compact_text_button("pdf-next-page", "›", "Next page", ink, t)
-                .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                    let target = s.pdf.current_page.min(count.saturating_sub(1));
-                    go_to_page(s, target, tx);
-                }),
-        )
+        .child(crate::shared::ui::bar_divider(t))
         .child(
             crate::shared::ui::icon_button_colored("pdf-zoom-out", &icons::MINUS, "Zoom out", ink, t)
                 .on_press(|s: &mut AppState| zoom_out(s)),
         )
         .child(
-            text(format!("{}%", s.pdf.zoom_percent))
-                .key("pdf-zoom-label")
-                .px(5.0)
-                .font(TextStyle::new(11.5, 450.0).features("'tnum' 1"))
-                .color(ink),
+            compact_text_button("pdf-fit-page", &zoom_label, "Fit page", ink, t)
+                .min_w(40.0)
+                .on_press(|s: &mut AppState| fit_page(s)),
         )
         .child(
             crate::shared::ui::icon_button_colored("pdf-zoom-in", &icons::PLUS, "Zoom in", ink, t)
                 .motion(motion::SNAPPY)
                 .on_press(|s: &mut AppState| zoom_in(s)),
         )
-        .child(
-            compact_text_button("pdf-fit-width", "Fit", "Fit width", ink, t)
-                .w(28.0)
-                .on_press(|s: &mut AppState| fit_width(s)),
-        )
-        .child(
-            compact_text_button("pdf-actual-size", "1:1", "Actual size", ink, t)
-                .w(30.0)
-                .on_press(|s: &mut AppState| actual_size(s)),
-        )
 }
 
 fn compact_text_button(
     key: &'static str,
-    label: &'static str,
+    label: &str,
     accessible: &'static str,
     ink: Color,
     t: Tokens,
@@ -450,7 +440,7 @@ fn compact_text_button(
         .hover(t.hover)
         .press(t.line)
         .motion(motion::SNAPPY)
-        .child(text(label).font(TextStyle::new(13.0, 500.0)).color(ink))
+        .child(text(label.to_owned()).font(TextStyle::new(12.0, 500.0).features("'tnum' 1")).color(ink))
 }
 
 /// Page thumbnails for the sidebar layout and the toggleable floating rail.

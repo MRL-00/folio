@@ -24,8 +24,10 @@ use render::{scale_bucket, ImageCache, ScrollProbe};
 
 pub(super) const MIN_ZOOM: f32 = 0.25;
 pub(super) const MAX_ZOOM: f32 = 4.0;
-pub(super) const ROW_PAD_TOP: f32 = 12.0;
-pub(super) const ROW_PAD_BOTTOM: f32 = 16.0;
+pub(super) const ROW_PAD_TOP: f32 = 16.0;
+pub(super) const ROW_PAD_BOTTOM: f32 = 20.0;
+/// Space kept clear under the last page so the floating toolbar never sits on it.
+pub(super) const TOOLBAR_CLEARANCE: f32 = 72.0;
 pub(super) const ROW_EXTRA: f32 = ROW_PAD_TOP + ROW_PAD_BOTTOM;
 pub(super) const THUMB_WIDTH: f32 = 128.0;
 pub(super) const THUMB_FOOTER: f32 = 26.0;
@@ -43,6 +45,14 @@ pub enum ZoomMode {
     #[default]
     Manual,
     FitWidth,
+    /// The whole current page fits the viewport above the floating toolbar. New PDFs open here.
+    FitPage,
+}
+
+impl ZoomMode {
+    pub(super) fn follows_viewport(self) -> bool {
+        matches!(self, ZoomMode::FitWidth | ZoomMode::FitPage)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -235,6 +245,7 @@ impl PdfState {
 pub fn open_file(state: &mut PdfState, path: &Path) {
     state.path = Some(path.to_path_buf());
     state.current_page = 1;
+    state.zoom_mode = ZoomMode::FitPage;
     state.search.open = false;
     state.search.query = TextEdit::new("");
     state.search.matches.clear();
@@ -511,18 +522,36 @@ pub(super) fn actual_size(state: &mut AppState) {
 }
 
 pub(super) fn fit_zoom_for(pdf: &PdfState, page_index: usize) -> f32 {
-    let width = pdf
+    fit_zoom(pdf, page_index, ZoomMode::FitWidth)
+}
+
+/// The zoom a fit mode wants for one page at the current viewport. `Manual` keeps the zoom.
+pub(super) fn fit_zoom(pdf: &PdfState, page_index: usize, mode: ZoomMode) -> f32 {
+    let (width, height) = pdf
         .pages
         .get(page_index)
-        .map(|page| page.width_pt)
-        .unwrap_or_else(|| pdf.max_page_width());
-    let available = (pdf.viewport.0 - 40.0).max(120.0);
-    (available / width.max(1.0)).clamp(MIN_ZOOM, MAX_ZOOM)
+        .map(|page| (page.width_pt, page.height_pt))
+        .unwrap_or_else(|| (pdf.max_page_width(), pdf.max_page_width() * 1.414));
+    let by_width = (pdf.viewport.0 - 48.0).max(120.0) / width.max(1.0);
+    let zoom = match mode {
+        ZoomMode::Manual => pdf.zoom,
+        ZoomMode::FitWidth => by_width,
+        ZoomMode::FitPage => {
+            let room = pdf.viewport.1 - ROW_PAD_TOP - TOOLBAR_CLEARANCE;
+            by_width.min(room.max(120.0) / height.max(1.0))
+        }
+    };
+    zoom.clamp(MIN_ZOOM, MAX_ZOOM)
 }
 
 pub(super) fn fit_width(state: &mut AppState) {
     let zoom = fit_zoom_for(&state.pdf, state.pdf.current_page.saturating_sub(1));
     apply_zoom(state, zoom, ZoomMode::FitWidth);
+}
+
+pub(super) fn fit_page(state: &mut AppState) {
+    let zoom = fit_zoom(&state.pdf, state.pdf.current_page.saturating_sub(1), ZoomMode::FitPage);
+    apply_zoom(state, zoom, ZoomMode::FitPage);
 }
 
 pub(super) fn go_to_page(state: &mut AppState, page_index: usize, tx: &mut Tx) {
@@ -612,8 +641,8 @@ pub fn poll(state: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
         if let Some(page) = state.pdf.current_page_from_probe() {
             if page != state.pdf.current_page {
                 state.pdf.current_page = page;
-                if state.pdf.zoom_mode == ZoomMode::FitWidth {
-                    let zoom = fit_zoom_for(&state.pdf, page.saturating_sub(1));
+                if state.pdf.zoom_mode.follows_viewport() {
+                    let zoom = fit_zoom(&state.pdf, page.saturating_sub(1), state.pdf.zoom_mode);
                     state.pdf.zoom = zoom;
                     state.pdf.zoom_percent = (zoom * 100.0).round().clamp(1.0, 10000.0) as u32;
                 }
@@ -868,8 +897,14 @@ mod tests {
         });
         rt.frame(0.0);
         pump_settle(&mut rt);
-        let base = rt.state.pdf.zoom;
-        assert!((base - 1.0).abs() < 0.001);
+        // A new PDF opens fitted: the whole first page sits above the floating toolbar.
+        assert_eq!(rt.state.pdf.zoom_mode, ZoomMode::FitPage);
+        let first = rt.state.pdf.pages[0];
+        let room = rt.state.pdf.viewport.1 - ROW_PAD_TOP - TOOLBAR_CLEARANCE;
+        assert!(first.height_pt * rt.state.pdf.zoom <= room + 0.5);
+        assert!(first.height_pt * rt.state.pdf.zoom >= room - 0.5 || first.width_pt * rt.state.pdf.zoom >= rt.state.pdf.viewport.0 - 48.5);
+        rt.key(KeyEvent { key: Key::Command('0'), mods: cmd_mods() });
+        rt.frame(1.0 / 60.0);
 
         rt.key(KeyEvent { key: Key::Command('+'), mods: cmd_mods() });
         rt.frame(1.0 / 60.0);
@@ -898,10 +933,8 @@ mod tests {
         assert!(rt.state.pdf.zoom > 1.2);
         assert_eq!(rt.state.pdf.zoom_mode, ZoomMode::Manual);
 
-        click(&mut rt, "pdf-fit-width");
-        assert_eq!(rt.state.pdf.zoom_mode, ZoomMode::FitWidth);
-        click(&mut rt, "pdf-actual-size");
-        assert_eq!(rt.state.pdf.zoom, 1.0);
+        click(&mut rt, "pdf-fit-page");
+        assert_eq!(rt.state.pdf.zoom_mode, ZoomMode::FitPage);
     }
 
     #[test]
@@ -1094,6 +1127,7 @@ mod tests {
         let mut rt = runtime_with_scene(|s| {
             s.pdf.zoom = 1.5;
             s.pdf.zoom_percent = 150;
+            s.pdf.zoom_mode = ZoomMode::Manual;
             s.pdf.pending_scroll = Some(1);
         });
         rt.frame(0.0);

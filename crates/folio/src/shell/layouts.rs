@@ -47,31 +47,38 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     root
 }
 
+/// Width the floating agent sheet takes from the canvas, including its margins.
+const AGENT_SHEET_SPACE: f32 = 316.0;
+
 fn floating(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
-    let trailing = row()
+    let mut trailing = row()
         .gap(2.0)
         .items_center()
         .child(open_button(t))
         .child(
             crate::shared::ui::icon_button("top-search", &icons::SEARCH, "Search document", t)
                 .on_press(|_: &mut AppState| {}),
-        )
-        .child(
-            crate::shared::ui::icon_button("top-share", &icons::ARROW_UP_RIGHT, "Share", t)
-                .on_press(|_: &mut AppState| {}),
-        )
-        .child(settings_button(t));
+        );
+    if matches!(s.document, Some(OpenDocument::Pdf(_))) {
+        trailing = trailing.child(
+            crate::shared::ui::icon_button("top-share", &icons::SHARE, "Save and export", t)
+                .on_press(|_: &mut AppState, tx: &mut Tx| crate::forms::share_menu(tx, "top-share")),
+        );
+    }
+    let trailing = trailing.child(settings_button(t));
 
     let mut body = row().key("body").grow(1.0).min_h(0.0).child(document_canvas(
         s,
         cx,
         t,
-        if s.shell.agent_open { 300.0 } else { 20.0 },
+        if s.shell.agent_open && s.document.is_some() { AGENT_SHEET_SPACE } else { 0.0 },
     ));
-    if s.shell.agent_open {
+    if s.shell.agent_open && s.document.is_some() {
         body = body.child(agent_panel_float(s, cx, t));
     }
-    body = body.child(floating_pill(s, cx, t));
+    if s.document.is_some() {
+        body = body.child(floating_pill(s, cx, t));
+    }
 
     col()
         .key("layout-floating")
@@ -88,7 +95,7 @@ fn floating_pill(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
             inner = inner
                 .child(crate::pdf::pill_controls(s, cx))
                 .child(crate::shared::ui::bar_divider(t))
-                .child(crate::forms::toolbar(s, cx))
+                .child(crate::forms::tools(s))
                 .child(crate::shared::ui::bar_divider(t));
         }
         Some(OpenDocument::Markdown(_)) => {
@@ -102,25 +109,26 @@ fn floating_pill(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
 
     // Over a white PDF page, a translucent dark tint washes out to a mid-grey slab. Keep the
     // dark glass bar dark regardless of what is behind it, while still letting the blur show.
-    let pill_fill = if s.theme.is_dark() { t.glass.alpha(0.96) } else { t.glass };
+    let pill_fill = t.glass;
     let pill = row()
         .key("floating-pill")
         .padding(4.0)
         .gap(2.0)
         .items_center()
-        .radius(14.0)
+        .radius(16.0)
         .system_material(SystemMaterial::Glass)
-        .backdrop_blur(20.0)
+        .backdrop_blur(24.0)
         .fill(pill_fill)
         .border(1.0, t.glass_border)
         .shadow(10.0, 30.0, t.pill_shadow)
-        .clip_rounded(14.0)
+        .clip_rounded(16.0)
         .child(inner);
 
+    // Centre the bar under the document, not the window, when the agent sheet takes the right.
+    let right = if s.shell.agent_open { AGENT_SHEET_SPACE } else { 0.0 };
     row()
         .key("pill-wrap")
-        .pin(Some(0.0), None, Some(0.0), Some(16.0))
-        .w_full()
+        .pin(Some(0.0), None, Some(right), Some(16.0))
         .justify_center()
         .child(pill)
 }
@@ -380,7 +388,7 @@ fn document_canvas(s: &AppState, cx: &mut Cx<AppState>, t: Tokens, right_pad: f3
         Some(OpenDocument::Markdown(_)) | Some(OpenDocument::PlainText(_)) => {
             crate::markdown::view(s, cx)
         }
-        None => welcome(t),
+        None => welcome(s, t),
     };
     col()
         .key("canvas")
@@ -389,72 +397,70 @@ fn document_canvas(s: &AppState, cx: &mut Cx<AppState>, t: Tokens, right_pad: f3
         .min_h(0.0)
         .h_full()
         .items_center()
-        .pt(8.0)
-        .pl(20.0)
         .pr(right_pad)
         .child(content)
 }
 
-fn welcome(t: Tokens) -> El {
+fn welcome(s: &AppState, t: Tokens) -> El {
     let open_button = row()
         .key("welcome-open")
         .role("button")
         .label("Open a document")
         .focusable(true)
         .cursor(Cursor::Pointer)
+        .w_fit()
         .h(32.0)
         .px(14.0)
+        .mt(12.0)
         .center()
         .gap(7.0)
-        .radius(8.0)
-        .fill(t.accent)
-        .hover(t.accent.alpha(0.88))
+        .radius(9.0)
+        .fill(t.fg)
+        .hover(t.fg.alpha(0.88))
         .on_press(|_: &mut AppState, tx: &mut Tx| files::open_dialog(tx))
-        .child(icon(&icons::FOLDER, 14.0).color(t.accent_fg))
-        .child(text("Open File…").font(TextStyle::new(12.5, 500.0)).color(t.accent_fg));
+        .child(icon(&icons::FOLDER, 14.0).color(t.bg))
+        .child(text("Open…").font(TextStyle::new(12.5, 500.0)).color(t.bg));
 
-    col()
-        .key("welcome")
-        .w_full()
-        .h_full()
-        .center()
+    let mut body = col()
+        .key("welcome-body")
+        .w(380.0)
+        .max_w_full()
+        .gap(2.0)
+        .child(text("Open a document").font(TextStyle::new(20.0, 600.0)).color(t.fg))
         .child(
-            col()
-                .key("welcome-card")
-                .w(440.0)
-                .max_w_full()
+            row()
+                .key("welcome-detail")
+                .gap(6.0)
                 .items_center()
-                .gap(10.0)
-                .padding(30.0)
-                .radius(16.0)
-                .fill(t.page)
-                .border(1.0, t.line)
-                .shadow(0.0, 12.0, t.page_shadow)
-                .child(
-                    row()
-                        .size(46.0, 46.0)
-                        .center()
-                        .radius(23.0)
-                        .fill(t.accent_soft)
-                        .child(icon(&icons::FILE, 22.0).color(t.accent)),
-                )
-                .child(text("Open a document").font(TextStyle::new(17.0, 600.0)).color(t.fg))
-                .child(
-                    text("Drop a PDF, Markdown or text file anywhere on the window, or choose one from your Mac.")
-                        .key("welcome-detail")
-                        .w(320.0)
-                        .max_w_full()
-                        .wrap()
-                        .font(typography::BODY.lh(18.0))
-                        .color(t.muted),
-                )
-                .child(
-                    row()
-                        .mt(4.0)
-                        .gap(8.0)
-                        .items_center()
-                        .child(open_button)
-                        .child(crate::shared::ui::kbd("⌘O", t)),
-                ),
-        )
+                .mb(16.0)
+                .child(text("Drop a PDF or Markdown file here, or press").font(typography::BODY).color(t.muted))
+                .child(crate::shared::ui::kbd("⌘O", t)),
+        );
+    if !s.recents.is_empty() {
+        body = body.child(text("Recent").font(TextStyle::new(12.0, 450.0)).color(t.muted).pb(4.0));
+        for (index, recent) in s.recents.iter().take(6).enumerate() {
+            let title = recent.title.clone();
+            body = body.child(
+                row()
+                    .key(format!("welcome-recent-{index}"))
+                    .role("button")
+                    .label(format!("Open {title}"))
+                    .focusable(true)
+                    .cursor(Cursor::Pointer)
+                    .w_full()
+                    .px(10.0)
+                    .ml(-10.0)
+                    .py(7.0)
+                    .gap(10.0)
+                    .radius(8.0)
+                    .items_center()
+                    .hover(t.hover)
+                    .on_press(move |s: &mut AppState| files::open_recent(s, index))
+                    .child(icon(recent.kind.icon(), 14.0).color(t.muted))
+                    .child(text(title).font(TextStyle::new(13.0, 450.0)).color(t.fg).grow(1.0).min_w(0.0).truncate())
+                    .child(text(recent.when.clone()).font(TextStyle::new(12.0, 450.0)).color(t.muted)),
+            );
+        }
+    }
+    col().key("welcome").w_full().h_full().center().child(body.child(open_button))
 }
