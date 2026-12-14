@@ -173,3 +173,66 @@ pub fn palette_item(
         .child(text(shortcut).font(TextStyle::new(11.0, 450.0)).color(t.muted))
 }
 
+
+/// A dismissible status pill used for open errors, missing recents and unsupported drops.
+pub fn notice_bar(notice: &str, t: Tokens) -> El {
+    row()
+        .key("notice-wrap")
+        .pin(Some(0.0), None, Some(0.0), Some(58.0))
+        .w_full()
+        .justify_center()
+        .child(
+            row()
+                .key("notice")
+                .role("status")
+                .label(notice)
+                .w_fit()
+                .max_w(520.0)
+                .h(34.0)
+                .pl(12.0)
+                .pr(4.0)
+                .gap(8.0)
+                .items_center()
+                .radius(99.0)
+                .fill(t.page)
+                .border(1.0, t.line)
+                .shadow(8.0, 24.0, t.pill_shadow)
+                .child(
+                    text(notice.to_owned())
+                        .font(TextStyle::new(12.0, 450.0))
+                        .color(t.fg)
+                        .truncate(),
+                )
+                .child(
+                    crate::shared::ui::icon_button("notice-close", &icons::CLOSE, "Dismiss", t)
+                        .on_press(|s: &mut AppState| s.shell.notice = None),
+                ),
+        )
+}
+
+/// Accent outline shown while a file is dragged over the window.
+pub fn drop_overlay(t: Tokens) -> El {
+    el()
+        .key("drop-overlay")
+        .pin(Some(6.0), Some(6.0), Some(6.0), Some(6.0))
+        .radius(12.0)
+        .fill(t.accent.alpha(0.08))
+        .border(2.0, t.accent.alpha(0.75))
+        .center()
+        .a11y_hidden()
+        .child(
+            row()
+                .px(12.0)
+                .py(6.0)
+                .radius(99.0)
+                .gap(6.0)
+                .items_center()
+                .fill(t.accent)
+                .child(icon(&icons::FOLDER, 14.0).color(t.accent_fg))
+                .child(
+                    text("Drop to open")
+                        .font(TextStyle::new(12.5, 500.0))
+                        .color(t.accent_fg),
+                ),
+        )
+}

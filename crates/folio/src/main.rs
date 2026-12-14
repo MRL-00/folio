@@ -30,6 +30,7 @@ enum SceneDoc {
 fn apply_scene(s: &mut AppState, layout: Layout, theme: ThemeMode, agent_open: bool, doc: SceneDoc) {
     s.layout = layout;
     s.theme = theme;
+    s.shell.appearance = Some(shell::Appearance::from_theme(theme));
     s.shell.settings_open = false;
     s.shell.agent_open = agent_open;
     s.shell.notice = None;
@@ -119,15 +120,19 @@ fn main() {
     let spec = AppSpec::<AppState> {
         min_size: Some((760.0, 520.0)),
         scenes: SCENES,
+        setup: Some(shell::setup),
         on_key: Some(shell::on_key),
         poll: Some(shell::poll),
         ..AppSpec::new("Folio", (1080.0, 720.0), shell::initial_state, shell::view)
     };
-    App::new(spec)
-        .titlebar(Titlebar::new(40.0))
-        .color_scheme(ColorScheme::Light)
-        .on_open_files(shell::on_open_files)
-        .run();
+    let app = shell::with_menus(
+        App::new(spec)
+            .titlebar(Titlebar::new(40.0))
+            .color_scheme(ColorScheme::System)
+            .window_options(rune::WindowOptions::default().transparent(true))
+            .on_open_files(shell::on_open_files),
+    );
+    app.run();
 }
 
 #[cfg(test)]

@@ -1,13 +1,13 @@
 //! Settings modal: switch between the floating bar, sidebar and command bar layouts and
-//! between light and dark appearance. Changes apply immediately and persist in Rune prefs.
+//! between System, light and dark appearance. Changes apply immediately and persist in Rune prefs.
 
 use rune::{Cursor, Cx, El, TextStyle, col, el, icon, row, text};
 
 use crate::shared::tokens::typography;
-use crate::shared::{AppState, Layout, ThemeMode, Tokens, icons};
+use crate::shared::{AppState, Layout, Tokens, icons};
 
 use super::widgets::segment_button;
-use super::files;
+use super::{Appearance, files};
 
 pub fn overlay(s: &AppState, _cx: &mut Cx<AppState>, t: Tokens) -> El {
     el()
@@ -66,11 +66,23 @@ fn card(s: &AppState, t: Tokens) -> El {
                 .w_full()
                 .gap(6.0)
                 .child(text("APPEARANCE").font(typography::MICRO).color(t.muted))
-                .child(theme_segments(s, t)),
+                .child(theme_segments(s, t))
+                .child(
+                    text(match current_appearance(s) {
+                        Appearance::System => "Follows your Mac's light or dark appearance.",
+                        Appearance::Light => "Always use the light appearance.",
+                        Appearance::Dark => "Always use the dark appearance.",
+                    })
+                    .key("appearance-description")
+                    .w_full()
+                    .wrap()
+                    .font(TextStyle::new(11.5, 450.0).lh(16.5))
+                    .color(t.muted),
+                ),
         )
         .child(open_row(s, t))
         .child(
-            text("Floating bar is the default. Changes apply immediately.")
+            text("Changes apply immediately and are remembered next time you open Folio.")
                 .w_full()
                 .wrap()
                 .font(typography::SMALL)
@@ -102,24 +114,33 @@ fn layout_segments(s: &AppState, t: Tokens) -> El {
     track
 }
 
+fn current_appearance(s: &AppState) -> Appearance {
+    s.shell
+        .appearance
+        .unwrap_or_else(|| Appearance::from_theme(s.theme))
+}
+
 fn theme_segments(s: &AppState, t: Tokens) -> El {
+    let current = current_appearance(s);
     let mut track = row()
         .key("theme-segmented")
         .role("segmented")
         .label("Appearance")
-        .w(220.0)
+        .w(250.0)
         .padding(2.0)
         .gap(2.0)
         .radius(9.0)
         .fill(t.track);
-    for theme in ThemeMode::ALL {
-        let selected = s.theme == theme;
+    for appearance in Appearance::ALL {
+        let selected = current == appearance;
         track = track.child(
-            segment_button(format!("theme-{}", theme.id()), theme.label(), selected, t)
+            segment_button(format!("theme-{}", appearance.id()), appearance.label(), selected, t)
                 .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
-                    s.theme = theme;
-                    tx.set_color_scheme(theme.color_scheme());
-                    s.shell.applied_theme = Some(theme);
+                    files::set_appearance(s, appearance);
+                    let scheme = appearance.color_scheme();
+                    tx.set_color_scheme(scheme);
+                    s.shell.applied_scheme = Some(scheme);
+                    s.shell.applied_theme = Some(s.theme);
                     files::save_preferences(s);
                     tx.instant();
                 }),

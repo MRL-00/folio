@@ -1,18 +1,23 @@
 //! The three layout compositions: floating glass bar (default), sidebar, and command bar.
 
-use rune::{Color, Cursor, Cx, El, SystemMaterial, TextStyle, col, el, icon, row, text};
+use rune::{
+    Color, Cursor, Cx, El, KeyEvent, SystemMaterial, TextStyle, Tx, col, el, icon, row, text,
+    text_input,
+};
 
 use crate::shared::tokens::typography;
 use crate::shared::{AppState, DocumentKind, Layout, OpenDocument, Tokens, icons, tokens};
 
 use super::widgets::{
-    agent_panel_docked, agent_panel_float, agent_toggle, document_toolbar, open_button, palette_item,
-    settings_button, titlebar,
+    agent_panel_docked, agent_panel_float, agent_toggle, document_toolbar, drop_overlay,
+    notice_bar, open_button, palette_item, settings_button, titlebar,
 };
-use super::{files, settings};
+use super::{effective_theme, files, note_system_dark, palette, settings};
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let t = tokens(s.theme.is_dark());
+    note_system_dark(s, cx);
+    let effective = effective_theme(s, cx);
+    let t = tokens(effective.is_dark());
     let body = match s.layout {
         Layout::Floating => floating(s, cx, t),
         Layout::Sidebar => sidebar(s, cx, t),
@@ -26,7 +31,16 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(body)
         .on_drop_files(|s: &mut AppState, paths, _| {
             files::open_paths(s, paths);
+        })
+        .on_drop_hover_within(|s: &mut AppState, over, _| {
+            s.shell.drop_hovering = over;
         });
+    if s.shell.drop_hovering {
+        root = root.child(drop_overlay(t));
+    }
+    if let Some(notice) = &s.shell.notice {
+        root = root.child(notice_bar(notice, t));
+    }
     if s.shell.settings_open {
         root = root.child(settings::overlay(s, cx, t));
     }
@@ -150,6 +164,16 @@ fn sidebar_column(s: &AppState, _cx: &mut Cx<AppState>, t: Tokens) -> El {
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .child(section_heading("Recent", t));
 
+    if s.recents.is_empty() {
+        side = side.child(
+            text("No recent files yet")
+                .key("recents-empty")
+                .px(8.0)
+                .py(4.0)
+                .font(TextStyle::new(12.0, 450.0))
+                .color(t.muted),
+        );
+    }
     for (index, recent) in s.recents.iter().enumerate() {
         let selected = s.document.as_ref().is_some_and(|doc| doc.path() == recent.path);
         let title = recent.title.clone();
@@ -276,99 +300,50 @@ fn command_bar(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
 }
 
 fn command_palette(s: &AppState, t: Tokens) -> El {
-    let is_pdf = matches!(
-        s.document.as_ref().map(|doc| doc.kind()),
-        Some(DocumentKind::Pdf)
-    );
-    let reading = s.markdown.mode == crate::markdown::MarkdownMode::Read;
+    let items = palette::filtered(s);
+    let selected = s.shell.palette_selected.min(items.len().saturating_sub(1));
+
+    let field = text_input(&s.shell.palette, TextStyle::new(14.0, 450.0))
+        .key("command-input")
+        .label("Command")
+        .single_line()
+        .grow(1.0)
+        .min_w(0.0)
+        .color(t.fg)
+        .placeholder("Type a command or ask the agent…", t.muted)
+        .on_edit(|s: &mut AppState| &mut s.shell.palette)
+        .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+            palette::on_input_key(s, ev, tx)
+        })
+        .on_input_change(|s: &mut AppState, _tx: &mut Tx| {
+            s.shell.palette_selected = 0;
+        })
+        .on_submit(|s: &mut AppState, tx: &mut Tx| palette::run_selected(s, tx));
 
     let mut list = col().key("palette-list").w_full().px(6.0).py(6.0).gap(2.0);
-    if is_pdf {
-        list = list
-            .child(palette_item(
-                "cmd-ask".to_owned(),
-                &icons::SPARKLE,
-                "Ask agent: fill this in with my details".to_owned(),
-                "↵",
-                true,
-                t,
-                |s: &mut AppState, _| s.shell.agent_open = true,
-            ))
-            .child(palette_item(
-                "cmd-sign".to_owned(),
-                &icons::FILE,
-                "Add signature".to_owned(),
-                "S",
-                false,
-                t,
-                |s: &mut AppState, _| {
-                    s.forms.signed = !s.forms.signed;
-                    s.shell.agent_open = false;
-                },
-            ))
-            .child(palette_item(
-                "cmd-text".to_owned(),
-                &icons::PLUS,
-                "Add text".to_owned(),
-                "T",
-                false,
-                t,
-                |s: &mut AppState, _| s.shell.agent_open = false,
-            ))
-            .child(palette_item(
-                "cmd-export".to_owned(),
-                &icons::ARROW_UP_RIGHT,
-                "Export flattened copy".to_owned(),
-                "⇧⌘E",
-                false,
-                t,
-                |s: &mut AppState, _| s.shell.agent_open = false,
-            ));
-    } else {
-        list = list
-            .child(palette_item(
-                "cmd-ask".to_owned(),
-                &icons::SPARKLE,
-                "Ask agent: tighten the intro".to_owned(),
-                "↵",
-                true,
-                t,
-                |s: &mut AppState, _| s.shell.agent_open = true,
-            ))
-            .child(palette_item(
-                "cmd-toggle-edit".to_owned(),
-                &icons::CODE,
-                if reading { "Edit source" } else { "Read" }.to_owned(),
-                "E",
-                false,
-                t,
-                |s: &mut AppState, _| {
-                    s.markdown.mode = if s.markdown.mode == crate::markdown::MarkdownMode::Read {
-                        crate::markdown::MarkdownMode::Edit
-                    } else {
-                        crate::markdown::MarkdownMode::Read
-                    };
-                    s.shell.agent_open = false;
-                },
-            ))
-            .child(palette_item(
-                "cmd-heading".to_owned(),
-                &icons::SEARCH,
-                "Jump to heading".to_owned(),
-                "⌘J",
-                false,
-                t,
-                |s: &mut AppState, _| s.shell.agent_open = false,
-            ))
-            .child(palette_item(
-                "cmd-export".to_owned(),
-                &icons::ARROW_UP_RIGHT,
-                "Export as PDF".to_owned(),
-                "⇧⌘E",
-                false,
-                t,
-                |s: &mut AppState, _| s.shell.agent_open = false,
-            ));
+    if items.is_empty() {
+        list = list.child(
+            text("No matching commands")
+                .key("palette-empty")
+                .px(8.0)
+                .py(7.0)
+                .font(TextStyle::new(12.5, 450.0))
+                .color(t.muted),
+        );
+    }
+    for (index, item) in items.into_iter().enumerate() {
+        let action = item.action.clone();
+        list = list.child(palette_item(
+            item.key,
+            item.icon,
+            item.label,
+            item.shortcut,
+            index == selected,
+            t,
+            move |s: &mut AppState, tx: &mut Tx| {
+                palette::run_action(s, action.clone(), tx);
+            },
+        ));
     }
 
     let palette = col()
@@ -394,13 +369,7 @@ fn command_palette(s: &AppState, t: Tokens) -> El {
                 .items_center()
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
                 .child(icon(&icons::SEARCH, 14.0).color(t.muted))
-                .child(
-                    text("Type a command or ask the agent…")
-                        .font(TextStyle::new(14.0, 450.0))
-                        .color(t.muted)
-                        .grow(1.0)
-                        .truncate(),
-                )
+                .child(field)
                 .child(crate::shared::ui::kbd("esc", t)),
         )
         .child(list);
@@ -430,7 +399,12 @@ fn command_hint(t: Tokens) -> El {
         .fill(t.glass)
         .border(1.0, t.glass_border)
         .shadow(8.0, 24.0, t.pill_shadow)
-        .on_press(|s: &mut AppState| s.shell.agent_open = true)
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            s.shell.agent_open = true;
+            s.shell.palette.clear();
+            s.shell.palette_selected = 0;
+            tx.focus("command-input", true);
+        })
         .child(text("Press").font(typography::SMALL).color(t.muted))
         .child(crate::shared::ui::kbd("⌘K", t))
         .child(text("for tools and the agent").font(typography::SMALL).color(t.muted));
@@ -465,34 +439,65 @@ fn document_canvas(s: &AppState, cx: &mut Cx<AppState>, t: Tokens, right_pad: f3
 }
 
 fn welcome(t: Tokens) -> El {
+    let open_button = row()
+        .key("welcome-open")
+        .role("button")
+        .label("Open a document")
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .h(32.0)
+        .px(14.0)
+        .center()
+        .gap(7.0)
+        .radius(8.0)
+        .fill(t.accent)
+        .hover(t.accent.alpha(0.88))
+        .on_press(|_: &mut AppState, tx: &mut Tx| files::open_dialog(tx))
+        .child(icon(&icons::FOLDER, 14.0).color(t.accent_fg))
+        .child(text("Open File…").font(TextStyle::new(12.5, 500.0)).color(t.accent_fg));
+
     col()
         .key("welcome")
         .w_full()
         .h_full()
         .center()
-        .gap(10.0)
-        .child(icon(&icons::FILE, 28.0).color(t.muted))
-        .child(text("Folio").font(TextStyle::new(20.0, 600.0)).color(t.fg))
         .child(
-            text("Open a PDF, Markdown or text file, or drop one on the window.")
-                .font(typography::BODY)
-                .color(t.muted)
-                .wrap(),
-        )
-        .child(
-            row()
-                .key("welcome-open")
-                .role("button")
-                .label("Open a document")
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .h(30.0)
-                .px(12.0)
-                .center()
-                .radius(8.0)
-                .fill(t.accent)
-                .hover(t.accent.alpha(0.88))
-                .on_press(|_: &mut AppState, tx: &mut rune::Tx| files::open_dialog(tx))
-                .child(text("Open File…").font(TextStyle::new(12.5, 500.0)).color(t.accent_fg)),
+            col()
+                .key("welcome-card")
+                .w(440.0)
+                .max_w_full()
+                .items_center()
+                .gap(10.0)
+                .padding(30.0)
+                .radius(16.0)
+                .fill(t.page)
+                .border(1.0, t.line)
+                .shadow(0.0, 12.0, t.page_shadow)
+                .child(
+                    row()
+                        .size(46.0, 46.0)
+                        .center()
+                        .radius(23.0)
+                        .fill(t.accent_soft)
+                        .child(icon(&icons::FILE, 22.0).color(t.accent)),
+                )
+                .child(text("Open a document").font(TextStyle::new(17.0, 600.0)).color(t.fg))
+                .child(
+                    text("Drop a PDF, Markdown or text file anywhere on the window, or choose one from your Mac.")
+                        .key("welcome-detail")
+                        .w(320.0)
+                        .max_w_full()
+                        .wrap()
+                        .font(typography::BODY.lh(18.0))
+                        .color(t.muted),
+                )
+                .child(
+                    row()
+                        .mt(4.0)
+                        .gap(8.0)
+                        .items_center()
+                        .child(open_button)
+                        .child(crate::shared::ui::kbd("⌘O", t)),
+                ),
         )
 }
