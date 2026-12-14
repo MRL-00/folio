@@ -46,7 +46,8 @@ pub fn tool_button(
     t: Tokens,
 ) -> El {
     let label: String = label.into();
-    let ink = if active { t.accent } else { t.muted };
+    let inactive_ink = if t.bg.r < 0.5 { t.fg.alpha(0.86) } else { t.muted };
+    let ink = if active { t.accent } else { inactive_ink };
     row()
         .key(key.into())
         .role("button")

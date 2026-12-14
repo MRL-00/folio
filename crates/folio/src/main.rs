@@ -113,14 +113,25 @@ const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("markdown-edit", markdown_edit_scene),
     ("command-hint", command_hint_scene),
     ("empty", empty_scene),
+    ("pdf-zoom-150", pdf::scene_zoom_150),
+    ("pdf-zoom-75", pdf::scene_zoom_75),
+    ("pdf-scrolled", pdf::scene_scrolled),
+    ("pdf-search", pdf::scene_search),
+    ("pdf-dark", pdf::scene_dark),
+    ("pdf-dark-zoom-150", pdf::scene_dark_zoom_150),
 ];
+
+fn setup(s: &mut AppState, wake: rune::Waker) {
+    shell::setup(s, wake);
+    pdf::setup(s, wake);
+}
 
 fn main() {
     rune::prewarm_gpu();
     let spec = AppSpec::<AppState> {
         min_size: Some((760.0, 520.0)),
         scenes: SCENES,
-        setup: Some(shell::setup),
+        setup: Some(setup),
         on_key: Some(shell::on_key),
         poll: Some(shell::poll),
         ..AppSpec::new("Folio", (1080.0, 720.0), shell::initial_state, shell::view)
@@ -130,7 +141,8 @@ fn main() {
             .titlebar(Titlebar::new(40.0))
             .color_scheme(ColorScheme::System)
             .window_options(rune::WindowOptions::default().transparent(true))
-            .on_open_files(shell::on_open_files),
+            .on_open_files(shell::on_open_files)
+            .settle_ready(std::time::Duration::from_secs(12), pdf::settle_ready),
     );
     app.run();
 }
@@ -144,6 +156,7 @@ mod tests {
         let spec = AppSpec::<AppState> {
             min_size: Some((760.0, 520.0)),
             scenes: SCENES,
+            setup: Some(setup),
             on_key: Some(shell::on_key),
             poll: Some(shell::poll),
             ..AppSpec::new("Folio", (1080.0, 720.0), shell::initial_state, shell::view)

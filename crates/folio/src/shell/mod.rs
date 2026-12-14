@@ -235,7 +235,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 tx.instant();
                 true
             } else {
-                false
+                crate::pdf::on_key(s, ev, tx)
             }
         }
         Key::Escape => {
@@ -246,7 +246,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 palette::close(s, tx);
                 true
             } else {
-                false
+                crate::pdf::on_key(s, ev, tx)
             }
         }
         Key::Down if s.layout == Layout::CommandBar && s.shell.agent_open => {
@@ -261,13 +261,13 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             palette::run_selected(s, tx);
             true
         }
-        _ => false,
+        _ => crate::pdf::on_key(s, ev, tx),
     }
 }
 
 /// Keep native window chrome, title, menus and background startup in step with app state.
-pub fn poll(s: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
-    let mut changed = false;
+pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = crate::pdf::poll(s, now, tx);
 
     if let Some(data) = files::take_startup(s) {
         files::apply_startup(s, data);
