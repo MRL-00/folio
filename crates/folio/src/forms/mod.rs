@@ -13,6 +13,18 @@ pub struct FormsState {
     pub start: String,
     pub rate: String,
     pub signed: bool,
+    /// Part 5 hook stub: one-step undo snapshot for the Phase 0 form values. Part 3 replaces
+    /// this with PDFium form undo.
+    stub_undo: Option<StubFields>,
+}
+
+#[derive(Clone)]
+struct StubFields {
+    name: String,
+    email: String,
+    ird: String,
+    start: String,
+    rate: String,
 }
 
 impl Default for FormsState {
@@ -25,7 +37,86 @@ impl Default for FormsState {
             start: "15 Jan 2027".to_owned(),
             rate: "$145 / hour".to_owned(),
             signed: false,
+            stub_undo: None,
         }
+    }
+}
+
+/// Part 5 hook stub: describes one form field for the agent. Part 3 replaces this with the
+/// document's real PDFium fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldInfo {
+    pub name: String,
+    pub kind: String,
+    pub label: String,
+    pub value: String,
+    pub options: Vec<String>,
+    pub page: usize,
+}
+
+/// Part 5 hook stub: lists the Phase 0 form fields. Part 3 replaces this with PDFium fields.
+pub fn fields(s: &AppState) -> Vec<FieldInfo> {
+    let f = &s.forms;
+    [
+        ("name", "Contractor full name", &f.name),
+        ("email", "Email", &f.email),
+        ("ird", "IRD number", &f.ird),
+        ("start", "Start date", &f.start),
+        ("rate", "Hourly rate", &f.rate),
+    ]
+    .into_iter()
+    .map(|(name, label, value)| FieldInfo {
+        name: name.to_owned(),
+        kind: "text".to_owned(),
+        label: label.to_owned(),
+        value: value.clone(),
+        options: Vec::new(),
+        page: 1,
+    })
+    .collect()
+}
+
+/// Part 5 hook stub: applies named form values to the Phase 0 form fields. Part 3 replaces
+/// this with PDFium field updates.
+pub fn apply_values(state: &mut AppState, values: &[(String, String)]) -> Result<usize, String> {
+    for (name, _) in values {
+        if !matches!(name.as_str(), "name" | "email" | "ird" | "start" | "rate") {
+            return Err(format!("Unknown form field: {name}"));
+        }
+    }
+    let f = &mut state.forms;
+    f.stub_undo = Some(StubFields {
+        name: f.name.clone(),
+        email: f.email.clone(),
+        ird: f.ird.clone(),
+        start: f.start.clone(),
+        rate: f.rate.clone(),
+    });
+    let mut applied = 0;
+    for (name, value) in values {
+        match name.as_str() {
+            "name" => f.name = value.clone(),
+            "email" => f.email = value.clone(),
+            "ird" => f.ird = value.clone(),
+            "start" => f.start = value.clone(),
+            "rate" => f.rate = value.clone(),
+            _ => unreachable!("validated above"),
+        }
+        applied += 1;
+    }
+    Ok(applied)
+}
+
+/// Part 5 hook stub: restores the values saved by the last `apply_values`. Part 3 replaces
+/// this with PDFium form undo.
+pub fn undo(state: &mut AppState) {
+    let f = &mut state.forms;
+    if let Some(prev) = f.stub_undo.take() {
+        f.name = prev.name;
+        f.email = prev.email;
+        f.ird = prev.ird;
+        f.start = prev.start;
+        f.rate = prev.rate;
     }
 }
 

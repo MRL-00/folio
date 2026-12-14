@@ -112,7 +112,23 @@ const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("markdown-edit", markdown_edit_scene),
     ("command-hint", command_hint_scene),
     ("empty", empty_scene),
+    ("agent-idle-light", agent::scene_idle_light),
+    ("agent-idle-dark", agent::scene_idle_dark),
+    ("agent-streaming-light", agent::scene_streaming_light),
+    ("agent-streaming-dark", agent::scene_streaming_dark),
+    ("agent-applied-light", agent::scene_applied_light),
+    ("agent-applied-dark", agent::scene_applied_dark),
+    ("agent-not-installed-light", agent::scene_not_installed_light),
+    ("agent-not-installed-dark", agent::scene_not_installed_dark),
+    ("agent-error-light", agent::scene_error_light),
+    ("agent-error-dark", agent::scene_error_dark),
 ];
+
+fn poll(s: &mut AppState, now: f64, tx: &mut rune::Tx) -> bool {
+    let shell_changed = shell::poll(s, now, tx);
+    let agent_changed = agent::poll(s, now);
+    shell_changed || agent_changed
+}
 
 fn main() {
     rune::prewarm_gpu();
@@ -120,7 +136,8 @@ fn main() {
         min_size: Some((760.0, 520.0)),
         scenes: SCENES,
         on_key: Some(shell::on_key),
-        poll: Some(shell::poll),
+        setup: Some(agent::setup),
+        poll: Some(poll),
         ..AppSpec::new("Folio", (1080.0, 720.0), shell::initial_state, shell::view)
     };
     App::new(spec)
@@ -140,7 +157,8 @@ mod tests {
             min_size: Some((760.0, 520.0)),
             scenes: SCENES,
             on_key: Some(shell::on_key),
-            poll: Some(shell::poll),
+            setup: Some(agent::setup),
+            poll: Some(poll),
             ..AppSpec::new("Folio", (1080.0, 720.0), shell::initial_state, shell::view)
         };
         let mut state = AppState::default();

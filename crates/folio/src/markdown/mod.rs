@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use rune::{Color, Cx, El, TextStyle, col, el, icon, row, text};
+use rune::{Color, Cx, El, TextStyle, col, el, icon, row, text as ui_text};
 
 use crate::shared::tokens::typography;
 use crate::shared::{AppState, DocumentKind, Tokens, icons, tokens};
@@ -20,17 +20,45 @@ pub struct MarkdownState {
     pub mode: MarkdownMode,
     pub content: String,
     pub path: Option<std::path::PathBuf>,
+    /// Part 5 hook stub: previous source for one-step undo. Part 4 replaces this with the
+    /// editor's own undo history.
+    stub_undo: Option<String>,
 }
 
 impl Default for MarkdownState {
     fn default() -> Self {
-        Self { mode: MarkdownMode::Read, content: String::new(), path: None }
+        Self { mode: MarkdownMode::Read, content: String::new(), path: None, stub_undo: None }
+    }
+}
+
+/// Part 5 hook stub: the open Markdown or plain-text source for the agent's document context.
+/// Part 4 replaces this with the editor's current document text.
+pub fn text(s: &AppState) -> Option<String> {
+    match s.document.as_ref().map(|doc| doc.kind()) {
+        Some(DocumentKind::Markdown) | Some(DocumentKind::PlainText) => Some(s.markdown.content.clone()),
+        _ => None,
+    }
+}
+
+/// Part 5 hook stub: replaces the whole Markdown/plain-text source after an agent edit. Part 4
+/// replaces this with an edit through its editor and undo history.
+pub fn replace_text(s: &mut AppState, new_text: String) {
+    let state = &mut s.markdown;
+    state.stub_undo = Some(state.content.clone());
+    state.content = new_text;
+}
+
+/// Part 5 hook stub: reverts the last `replace_text`. Part 4 replaces this with editor undo.
+pub fn undo(s: &mut AppState) {
+    if let Some(prev) = s.markdown.stub_undo.take() {
+        s.markdown.content = prev;
     }
 }
 
 pub fn open_file(state: &mut MarkdownState, path: &Path) {
     state.path = Some(path.to_path_buf());
     state.mode = MarkdownMode::Read;
+    state.stub_undo = None;
     state.content = std::fs::read_to_string(path).unwrap_or_default();
     if state.content.is_empty() {
         state.content = format!("# {}\n\nOpened with Folio.", path.file_name().and_then(|n| n.to_str()).unwrap_or("Document"));
@@ -78,7 +106,7 @@ fn read_page(s: &AppState, _cx: &mut Cx<AppState>, t: Tokens) -> El {
             body = body.child(el().h(8.0));
         } else if let Some(title) = line.strip_prefix("# ") {
             body = body.child(
-                text(title)
+                ui_text(title)
                     .key("md-h1")
                     .w_full()
                     .wrap()
@@ -88,7 +116,7 @@ fn read_page(s: &AppState, _cx: &mut Cx<AppState>, t: Tokens) -> El {
             );
         } else if let Some(title) = line.strip_prefix("## ") {
             body = body.child(
-                text(title)
+                ui_text(title)
                     .w_full()
                     .wrap()
                     .font(typography::MD_H2)
@@ -107,8 +135,8 @@ fn read_page(s: &AppState, _cx: &mut Cx<AppState>, t: Tokens) -> El {
                     .gap(8.0)
                     .items_start()
                     .mb(2.0)
-                    .child(text("•").font(TextStyle::new(13.5, 450.0)).color(t.muted))
-                    .child(text(item).grow(1.0).wrap().font(TextStyle::new(13.5, 450.0).lh(22.0)).color(t.fg)),
+                    .child(ui_text("•").font(TextStyle::new(13.5, 450.0)).color(t.muted))
+                    .child(ui_text(item).grow(1.0).wrap().font(TextStyle::new(13.5, 450.0).lh(22.0)).color(t.fg)),
             );
         } else if line.starts_with('`') && line.ends_with('`') && line.len() > 2 {
             let code = line.trim_matches('`');
@@ -119,7 +147,7 @@ fn read_page(s: &AppState, _cx: &mut Cx<AppState>, t: Tokens) -> El {
                     .mb(10.0)
                     .gap(0.0)
                     .child(
-                        text(code)
+                        ui_text(code)
                             .px(5.0)
                             .py(1.0)
                             .radius(4.0)
@@ -130,7 +158,7 @@ fn read_page(s: &AppState, _cx: &mut Cx<AppState>, t: Tokens) -> El {
             );
         } else {
             body = body.child(
-                text(line)
+                ui_text(line)
                     .w_full()
                     .wrap()
                     .font(TextStyle::new(13.5, 450.0).lh(22.0))
@@ -140,7 +168,7 @@ fn read_page(s: &AppState, _cx: &mut Cx<AppState>, t: Tokens) -> El {
         }
     }
     body.child(
-        text("Markdown read stub · Part 4 adds rich reading with diagrams, maths and task lists")
+        ui_text("Markdown read stub · Part 4 adds rich reading with diagrams, maths and task lists")
             .w_full()
             .wrap()
             .font(typography::SMALL)
@@ -164,7 +192,7 @@ fn check_line(label: &str, done: bool, t: Tokens) -> El {
                 .center()
                 .children(done.then(|| icon(&icons::CHECK, 9.0).color(t.accent_fg))),
         )
-        .child(text(label).font(TextStyle::new(13.0, 450.0)).color(t.fg))
+        .child(ui_text(label).font(TextStyle::new(13.0, 450.0)).color(t.fg))
 }
 
 fn edit_page(s: &AppState, t: Tokens) -> El {
@@ -184,7 +212,7 @@ fn edit_page(s: &AppState, t: Tokens) -> El {
         };
         let display = if line.is_empty() { " ".to_owned() } else { line };
         lines = lines.child(
-            text(display)
+            ui_text(display)
                 .w_full()
                 .wrap()
                 .font(typography::MONO_BODY)
@@ -198,12 +226,12 @@ fn edit_page(s: &AppState, t: Tokens) -> El {
                 .justify_between()
                 .items_center()
                 .mb(14.0)
-                .child(text("SOURCE").font(typography::MICRO).color(t.muted))
-                .child(text("Editing · stub").font(typography::SMALL).color(t.accent)),
+                .child(ui_text("SOURCE").font(typography::MICRO).color(t.muted))
+                .child(ui_text("Editing · stub").font(typography::SMALL).color(t.accent)),
         )
         .child(lines)
         .child(
-            text("Markdown edit stub · Part 4 swaps in rune-kit's code editor with syntax highlighting")
+            ui_text("Markdown edit stub · Part 4 swaps in rune-kit's code editor with syntax highlighting")
                 .w_full()
                 .wrap()
                 .font(typography::SMALL)
@@ -221,9 +249,9 @@ fn plain_text_page(s: &AppState, t: Tokens) -> El {
         content
     };
     page_shell(t)
-        .child(text("PLAIN TEXT").font(typography::MICRO).color(t.muted).mb(10.0))
+        .child(ui_text("PLAIN TEXT").font(typography::MICRO).color(t.muted).mb(10.0))
         .child(
-            text(shown)
+            ui_text(shown)
                 .key("plain-text-body")
                 .w_full()
                 .wrap()

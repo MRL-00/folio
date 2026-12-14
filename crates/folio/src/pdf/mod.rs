@@ -37,6 +37,12 @@ impl PdfState {
     }
 }
 
+/// Part 5 hook stub: page text for the agent's document context. Part 2 replaces this with
+/// PDFium text extraction; until then a PDF contributes no page text.
+pub fn page_text(_state: &AppState) -> Vec<String> {
+    Vec::new()
+}
+
 /// Open a PDF path with PDFium and record its page count. Called whenever a PDF is routed to
 /// the viewer (from the scene setup, Open dialog, Finder open-with, or drag and drop).
 pub fn open_file(state: &mut PdfState, path: &Path) {
