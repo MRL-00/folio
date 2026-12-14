@@ -1351,6 +1351,10 @@ mod tests {
         click_key(&mut rt, "field-full_name");
         rt.key(KeyEvent::from(Key::Text("Matt List".into())));
         rt.frame(1.0 / 60.0);
+        // Focusing the field may scroll the page smoothly; measure once it has settled.
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
         assert_eq!(
             fields(&rt.state)
                 .into_iter()
