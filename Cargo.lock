@@ -1066,6 +1066,7 @@ dependencies = [
  "pdfium-render",
  "rune",
  "rune-kit",
+ "serde_json",
 ]
 
 [[package]]

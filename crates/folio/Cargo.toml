@@ -15,6 +15,7 @@ rune = { workspace = true }
 rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
 pdfium-render = { workspace = true }
 lopdf = "0.36"
+serde_json = "1"
 
 [lints]
 workspace = true
