@@ -1,0 +1,25 @@
+[dev]
+bin = "folio"
+patch = [
+  "crates/folio/src/shell/**/*.rs",
+  "crates/folio/src/pdf/**/*.rs",
+  "crates/folio/src/forms/**/*.rs",
+  "crates/folio/src/markdown/**/*.rs",
+  "crates/folio/src/agent/**/*.rs",
+]
+
+[bundle]
+name = "Folio"
+id = "dev.folio.app"
+category = "public.app-category.productivity"
+copyright = "Copyright © 2026 Folio contributors"
+min_macos = "13.0"
+formats = ["app"]
+resources = ["third_party/pdfium/lib/libpdfium.dylib:libpdfium.dylib"]
+file_types = [
+  "pdf:application/pdf:com.adobe.pdf:Editor",
+  "md:text/markdown:net.daringfireball.markdown:Editor",
+  "markdown:text/markdown:net.daringfireball.markdown:Editor",
+  "txt:text/plain:public.plain-text:Viewer",
+  "text:text/plain:public.plain-text:Viewer",
+]
