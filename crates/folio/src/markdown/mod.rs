@@ -465,9 +465,32 @@ fn switch_mode(state: &mut AppState, target: MarkdownMode, tx: &mut Tx) {
     }
 }
 
-fn toggle_mode(state: &mut AppState, tx: &mut Tx) {
+pub fn toggle_mode(state: &mut AppState, tx: &mut Tx) {
     let target = if state.markdown.mode == MarkdownMode::Read { MarkdownMode::Edit } else { MarkdownMode::Read };
     switch_mode(state, target, tx);
+}
+
+/// Command palette action: jump to the next heading in the read view (wrapping around).
+pub fn jump_to_heading(state: &mut AppState, tx: &mut Tx) -> bool {
+    if !is_markdown_document(state) {
+        return false;
+    }
+    if state.markdown.mode == MarkdownMode::Edit {
+        switch_mode(state, MarkdownMode::Read, tx);
+        return true;
+    }
+    let headings = parse::headings(&state.markdown.content);
+    if headings.is_empty() {
+        return false;
+    }
+    let current = current_read_heading(&state.markdown, &headings)
+        .and_then(|heading| headings.iter().position(|candidate| candidate.offset == heading.offset));
+    let next = match current {
+        Some(index) if index + 1 < headings.len() => index + 1,
+        _ => 0,
+    };
+    tx.scroll_key_to(headings[next].key(next), 10.0);
+    true
 }
 
 fn current_read_heading(state: &MarkdownState, headings: &[Heading]) -> Option<Heading> {
@@ -870,6 +893,7 @@ pub fn outline(s: &AppState, _cx: &mut Cx<AppState>) -> El {
 fn rich_scene(s: &mut AppState, theme: ThemeMode, mode: MarkdownMode) {
     s.layout = Layout::Sidebar;
     s.theme = theme;
+    s.shell.appearance = Some(crate::shell::Appearance::from_theme(theme));
     s.shell.settings_open = false;
     s.shell.agent_open = false;
     s.shell.notice = None;

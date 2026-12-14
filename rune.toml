@@ -11,6 +11,7 @@ patch = [
 [bundle]
 name = "Folio"
 id = "dev.folio.app"
+features = ["tooling"]
 category = "public.app-category.productivity"
 copyright = "Copyright © 2026 Folio contributors"
 min_macos = "13.0"

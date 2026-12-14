@@ -3,10 +3,26 @@
 A lightweight, open source (MIT) macOS file viewer for PDFs and Markdown, written in Rust on
 [Rune](https://github.com/anomalyco/rune).
 
-This is **Phase 0**: the project foundation. The app builds and renders all three layouts in
-light and dark, with a working Settings switch, recents, Open dialog, drag and drop, Finder
-open-with routing, and a PDFium-backed page-count stub. Each part below has its own module and
-stub view ready for Parts 1–5 to fill in.
+The integrated app has a complete shell with three layouts, a PDFium-backed PDF viewer, form
+filling and signing, a rich Markdown read/edit view, and an agent panel that runs Claude Code or
+Codex on your existing subscription. Each part lives in its own module under
+`crates/folio/src/`.
+
+## Features
+
+- **Floating glass bar**, **sidebar**, and **⌘K command bar** layouts, switchable in Settings
+  (`⌘,`), with light, dark and system appearance; layout and appearance persist in Rune prefs
+- **PDF viewer** with off-thread PDFium page rendering, virtualized scrolling, zoom, fit width,
+  thumbnails, text selection and search (`⌘F`, `⌘G`)
+- **PDF forms and signing**: fill real AcroForm fields, add free text, draw or type signatures
+  saved for reuse, save in place (`⌘S`), Save As (`⇧⌘S`), and export flattened copies (`⇧⌘E`)
+- **Markdown** rich reading (headings, GFM tables, code, Mermaid diagrams, LaTeX maths, task
+  lists, relative images) with a syntax-highlighted source editor (`⌘E`), saving (`⌘S`) and
+  reload on external changes
+- **Agent panel** using `claude -p` or `codex exec` discovered on your login-shell PATH, with
+  streamed replies, fixed-format JSON edits for forms and Markdown, and one-step Undo
+- Recents, native Open dialog (`⌘O`), drag and drop, Finder Open With (`App::on_open_files`)
+- Native macOS app bundle via `rune bundle`, with PDF, Markdown and plain text document types
 
 ## Requirements
 
@@ -38,31 +54,28 @@ switch to the **sidebar** or **command bar** layout, and to switch between **lig
 - `⌘K` toggles the agent panel (or the command palette in the command bar layout)
 - `⌘,` opens Settings
 - `⌘O` opens the native Open dialog
-- `Esc` closes Settings, then the command palette
+- `⌘W` closes the document
+- `⌘F` / `⌘G` search the PDF; `⌘+` / `⌘-` / `⌘0` / `⌘9` zoom / fit width
+- `⌘E` toggles Markdown Read/Edit; `⌘S` saves; `⇧⌘S` PDF Save As; `⇧⌘E` export flattened PDF
+- `Esc` closes Settings, the command palette, or a forms transient state
 - Drag a PDF, `.md`, `.markdown`, `.txt` or `.text` file onto the window to open it
 - Finder double-click / Open With / Dock drops route through `App::on_open_files`
 
-The sample documents in `fixtures/` are used by scenes and recents during Phase 0.
+The sample documents in `fixtures/` (`Contractor Agreement.pdf`, `Q4 board pack.pdf`,
+`Folio intake form.pdf`, `README.md`, `rich-markdown.md`, `Meeting notes.md`) are used by scenes
+and recents.
 
 ## Headless snapshots
 
-Every Rune app renders its view headlessly with `--snap`. Scenes:
-
-`floating-light` (default), `floating-dark`, `sidebar-light`, `sidebar-dark`,
-`command-light`, `command-dark`, `settings`, `settings-dark`, `markdown-read`,
-`markdown-edit`, `command-hint`, `empty`.
+Every Rune app renders its view headlessly with `--snap`. List all 40 scenes with
+`--list-scenes`; the scene families are layout (`floating-*`, `sidebar-*`, `command-*`),
+settings, markdown, PDF zoom/scroll/search, forms (fill/pad/type/signed), rich Markdown and
+agent states (idle/streaming/applied/not-installed/error), in light and dark.
 
 ```sh
 cargo build -p folio
-
 target/debug/folio --list-scenes
-target/debug/folio --snap .amp/in/artifacts/floating-light.png --scene floating-light --size 1080x720 --scale 2
-target/debug/folio --snap .amp/in/artifacts/floating-dark.png  --scene floating-dark  --size 1080x720 --scale 2
-target/debug/folio --snap .amp/in/artifacts/sidebar-light.png  --scene sidebar-light  --size 1080x720 --scale 2
-target/debug/folio --snap .amp/in/artifacts/sidebar-dark.png   --scene sidebar-dark   --size 1080x720 --scale 2
-target/debug/folio --snap .amp/in/artifacts/command-light.png  --scene command-light  --size 1080x720 --scale 2
-target/debug/folio --snap .amp/in/artifacts/command-dark.png   --scene command-dark   --size 1080x720 --scale 2
-target/debug/folio --snap .amp/in/artifacts/settings-light.png --scene settings       --size 1080x720 --scale 2
+target/debug/folio --snap .amp/in/artifacts/floating-light.png --scene floating-light --settle --size 1080x720 --scale 2
 ```
 
 `--tree out.json` dumps the element and accessibility tree. The binary is a debug build, so
@@ -94,6 +107,9 @@ cargo install --git https://github.com/anomalyco/rune --rev 58a7e2436740f2a9f07d
 rune bundle
 ```
 
+`[bundle] features = ["tooling"]` keeps Rune's headless flags in the release binary, so
+`Folio.app/Contents/MacOS/folio --list-scenes` and `--snap` work for packaged checks.
+
 ## Module map
 
 The workspace root holds the pinned Rune dependency and `[patch.crates-io]` entries; the app is
@@ -102,19 +118,19 @@ The workspace root holds the pinned Rune dependency and `[patch.crates-io]` entr
 | Part | Module | Responsibility |
 | --- | --- | --- |
 | Shared | `crates/folio/src/shared/` | `AppState`, `OpenDocument`, `Layout`, `ThemeMode`, design tokens matching the mockup, icons, shared UI helpers, PDFium loader |
-| 1 | `crates/folio/src/shell/` | Window chrome, floating bar, three layouts, Settings, themes, recents, Open dialog, drag and drop, `App::on_open_files` routing |
-| 2 | `crates/folio/src/pdf/` | PDF viewer (stub reports PDFium page count) |
-| 3 | `crates/folio/src/forms/` | PDF forms and signing (form/signature preview stub) |
-| 4 | `crates/folio/src/markdown/` | Markdown read and edit views (lightweight preview stub) |
-| 5 | `crates/folio/src/agent/` | Agent panel (stub for `claude -p` / `codex exec`) |
+| 1 | `crates/folio/src/shell/` | Window chrome, floating bar, three layouts, Settings, themes, recents, Open dialog, drag and drop, `App::on_open_files` routing, command palette |
+| 2 | `crates/folio/src/pdf/` | PDF viewer: off-thread PDFium rendering, virtualized pages, zoom, thumbnails, text selection and search |
+| 3 | `crates/folio/src/forms/` | PDF forms and signing: AcroForm fields, free text, drawn/typed signatures, save, Save As, flattened export |
+| 4 | `crates/folio/src/markdown/` | Markdown read view (rune-kit markdown/mermaid/math) and edit view (rune-kit code editor), save, outline |
+| 5 | `crates/folio/src/agent/` | Agent panel: `claude -p` / `codex exec`, streaming, JSON form/Markdown edits, one-step Undo |
 
-See [AGENTS.md](AGENTS.md) for module boundaries and how parallel part agents should work.
+See [AGENTS.md](AGENTS.md) for module boundaries and conventions.
 
-## Status
+## Saving
 
-Phase 0 is scaffolding, not a finished viewer. Parts 1–5 are stubs: they render and wire the
-shared state, but the real PDF rendering, form filling, rich Markdown, and agent execution
-land in later parts.
+Saving a PDF (⌘S) runs PDFium and lopdf on the UI thread for now. On the two-page `Folio intake
+form.pdf` fixture a debug-build save measured about 9–15 ms on the Mac satellite, so it is
+brief and acceptable until we move it off-thread.
 
 ## Licence
 

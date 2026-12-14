@@ -12,9 +12,9 @@ use crate::shared::{AppState, OpenDocument, Tokens, icons, tokens};
 use super::model::{FieldKind, Rect, SignatureKind};
 use super::{
     DragKind, Inner, PAD_H, PAD_W, PadMode, Tool, choose_saved_signature, delete_free_text,
-    drag_to, effective_page_sizes, end_drag, export_dialog, inner_mut, inner_ref, place_free_text,
-    place_signature, save_as_dialog, save_drawn_signature, save_in_place, save_typed_signature,
-    select_option, start_drag, toggle_checkbox,
+    drag_to, end_drag, export_dialog, inner_mut, inner_ref, place_free_text, place_signature,
+    save_as_dialog, save_drawn_signature, save_in_place, save_typed_signature, select_option,
+    start_drag, toggle_checkbox,
 };
 
 const SCRIPT_FAMILY: &str = "Snell Roundhand, Bradley Hand, Apple Chancery, Noteworthy";
@@ -74,177 +74,6 @@ fn page_paper_tokens() -> Tokens {
     tokens(false)
 }
 
-#[derive(Clone, Copy)]
-struct PlaceholderLine {
-    x: f32,
-    baseline_y: f32,
-    text: &'static str,
-    size: f32,
-    bold: bool,
-}
-
-const FIXTURE_PAGE_1: &[PlaceholderLine] = &[
-    PlaceholderLine {
-        x: 64.0,
-        baseline_y: 792.0,
-        text: "FOLIO INTAKE FORM",
-        size: 20.0,
-        bold: true,
-    },
-    PlaceholderLine {
-        x: 64.0,
-        baseline_y: 768.0,
-        text: "Section 1 · Contractor details",
-        size: 11.0,
-        bold: true,
-    },
-    PlaceholderLine {
-        x: 64.0,
-        baseline_y: 716.0,
-        text: "Full name",
-        size: 11.0,
-        bold: false,
-    },
-    PlaceholderLine {
-        x: 64.0,
-        baseline_y: 676.0,
-        text: "Email",
-        size: 11.0,
-        bold: false,
-    },
-    PlaceholderLine {
-        x: 64.0,
-        baseline_y: 636.0,
-        text: "IRD number",
-        size: 11.0,
-        bold: false,
-    },
-    PlaceholderLine {
-        x: 64.0,
-        baseline_y: 596.0,
-        text: "Start date",
-        size: 11.0,
-        bold: false,
-    },
-    PlaceholderLine {
-        x: 64.0,
-        baseline_y: 556.0,
-        text: "Hourly rate",
-        size: 11.0,
-        bold: false,
-    },
-    PlaceholderLine {
-        x: 64.0,
-        baseline_y: 486.0,
-        text: "Role",
-        size: 11.0,
-        bold: false,
-    },
-    PlaceholderLine {
-        x: 64.0,
-        baseline_y: 436.0,
-        text: "Payment method",
-        size: 11.0,
-        bold: false,
-    },
-    PlaceholderLine {
-        x: 272.0,
-        baseline_y: 429.0,
-        text: "Bank transfer",
-        size: 10.0,
-        bold: false,
-    },
-    PlaceholderLine {
-        x: 382.0,
-        baseline_y: 429.0,
-        text: "Credit card",
-        size: 10.0,
-        bold: false,
-    },
-    PlaceholderLine {
-        x: 492.0,
-        baseline_y: 429.0,
-        text: "Cheque",
-        size: 10.0,
-        bold: false,
-    },
-    PlaceholderLine {
-        x: 92.0,
-        baseline_y: 377.0,
-        text: "I agree to the terms of engagement",
-        size: 11.0,
-        bold: false,
-    },
-    PlaceholderLine {
-        x: 64.0,
-        baseline_y: 320.0,
-        text: "Complete all fields, add a signature, then save or export a flattened copy.",
-        size: 10.0,
-        bold: false,
-    },
-];
-
-fn fixture_placeholder(s: &AppState, page_size: (f32, f32), scale: f32) -> El {
-    let mut page = col()
-        .key("forms-placeholder")
-        .size(page_size.0 * scale, page_size.1 * scale)
-        .fill(Color::WHITE)
-        .radius(2.0)
-        .border(1.0, tokens(s.theme.is_dark()).line)
-        .shadow(0.0, 12.0, tokens(s.theme.is_dark()).page_shadow);
-    let is_fixture_form = matches!(
-        &s.document,
-        Some(OpenDocument::Pdf(file)) if file.title.contains("Folio intake form")
-    );
-    if is_fixture_form {
-        let page_h = page_size.1;
-        for line in FIXTURE_PAGE_1 {
-            let top = (page_h - line.baseline_y - line.size * 0.8) * scale;
-            let style = TextStyle::new(line.size * scale, if line.bold { 600.0 } else { 450.0 });
-            page = page.child(
-                text(line.text)
-                    .absolute(line.x * scale, top)
-                    .font(style)
-                    .color(if line.bold { PAPER_INK } else { PAPER_MUTED }),
-            );
-        }
-    } else {
-        page = page
-            .child(
-                text("Plain placeholder PDF page")
-                    .absolute(36.0, 40.0)
-                    .font(TextStyle::new(18.0, 600.0))
-                    .color(PAPER_MUTED),
-            )
-            .child(
-                text("Part 2 renders the real page beneath this overlay.")
-                    .absolute(36.0, 68.0)
-                    .font(TextStyle::new(11.0, 450.0))
-                    .color(PAPER_MUTED),
-            );
-    }
-    page
-}
-
-/// The Phase 0 PDF stub's `forms::view` entry: a plain placeholder page of the right size
-/// with the real overlay stacked on top. Part 2 calls [`page_overlay`] over its rendered
-/// pages instead.
-pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
-    let page_size = effective_page_sizes(s)
-        .first()
-        .copied()
-        .unwrap_or((595.0, 842.0));
-    let scale = 0.72;
-    let mut wrap = el()
-        .key("forms-page")
-        .size(page_size.0 * scale, page_size.1 * scale)
-        .child(fixture_placeholder(s, page_size, scale));
-    if let Some(overlay) = page_overlay(s, 0, page_size, scale) {
-        wrap = wrap.child(overlay);
-    }
-    wrap
-}
-
 /// Text and Sign controls, plus save/export, shown in the floating pill and sidebar toolbar
 /// for PDFs.
 pub fn toolbar(s: &AppState, _cx: &mut Cx<AppState>) -> El {
@@ -258,36 +87,12 @@ pub fn toolbar(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .child(
             tool_button("forms-add-text", &icons::PLUS, "Text", text_active, t)
                 .help("Add free text: click anywhere on the page")
-                .on_press(|s: &mut AppState| {
-                    s.forms.tool = if s.forms.tool == Tool::Text {
-                        Tool::Plain
-                    } else {
-                        s.forms.open_dropdown = None;
-                        s.forms.placing_signature = None;
-                        s.forms.selected_placement = None;
-                        s.forms.selected_free_text = None;
-                        Tool::Text
-                    };
-                }),
+                .on_press(super::add_text),
         )
         .child(
             tool_button("forms-sign", &SIGN_ICON, "Sign", sign_active, t)
                 .help("Draw or type a signature, or reuse a saved one")
-                .on_press(|s: &mut AppState| {
-                    s.forms.tool = Tool::Plain;
-                    s.forms.open_dropdown = None;
-                    s.forms.selected_placement = None;
-                    s.forms.selected_free_text = None;
-                    if s.forms.pad_open {
-                        s.forms.pad_open = false;
-                        s.forms.pad_strokes.clear();
-                    } else {
-                        super::select_signature_tool(s);
-                        s.forms.pad_open = true;
-                        s.forms.pad_mode = PadMode::Draw;
-                        s.forms.pad_strokes.clear();
-                    }
-                }),
+                .on_press(super::toggle_signature),
         )
         .child(
             icon_button("forms-save", &SAVE_ICON, "Save", t)

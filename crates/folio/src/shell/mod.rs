@@ -506,7 +506,7 @@ mod tests {
             palette::run_selected(s, tx);
         });
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.forms.signed, "palette runs the forms hook");
+        assert!(rt.state.forms.pad_open, "palette runs the forms hook");
         assert!(!rt.state.shell.agent_open, "acting closes the command bar palette");
         assert_eq!(rt.state.shell.palette.text, "");
 
@@ -546,9 +546,38 @@ mod tests {
         assert!(!labels.iter().any(|label| label.contains("Export flattened")));
         rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
         rt.frame(3.0 / 60.0);
-        assert!(rt.state.forms.signed, "Return runs the filtered command");
+        assert!(rt.state.forms.pad_open, "Return runs the filtered command");
         assert!(!rt.state.shell.agent_open);
         assert!(rt.find("command-hint").is_some());
+    }
+
+    #[test]
+    fn command_bar_ask_opens_the_agent_panel_and_sends_the_prompt() {
+        let mut state = initial_state();
+        state.layout = Layout::CommandBar;
+        let doc = OpenDocument::from_path(&crate::shared::fixture("README.md")).unwrap();
+        crate::shell::present_document(&mut state, doc, false);
+        state.agent.provider = crate::agent::Provider::Claude;
+        state.agent.installed = crate::agent::Installed {
+            claude: Some(PathBuf::from("/bin/true")),
+            codex: None,
+        };
+        let mut rt = runtime_with_env(state, false);
+        rt.update(|s, tx| {
+            s.shell.agent_open = true;
+            s.shell.palette.replace_text("tighten the intro");
+            let matches = palette::filtered(s);
+            assert_eq!(matches.len(), 1);
+            assert_eq!(matches[0].label, "Ask agent: tighten the intro");
+            palette::run_selected(s, tx);
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.shell.agent_open, "asking keeps the agent panel visible");
+        let key = rt.state.document.as_ref().unwrap().path().to_path_buf();
+        let chat = rt.state.agent.chats.get(&key).expect("prompt opens a chat");
+        assert_eq!(chat.messages[0].role, crate::agent::Role::User);
+        assert_eq!(chat.messages[0].text, "tighten the intro");
+        assert!(rt.find("agent-panel").is_some());
     }
 
     #[test]
@@ -559,6 +588,11 @@ mod tests {
         state.shell.agent_open = true;
         let mut rt = runtime_with_env(state, false);
         rt.update(|s, tx| {
+            s.shell.palette.replace_text("export");
+            assert!(
+                palette::filtered(s).iter().all(|item| !item.label.contains("Export")),
+                "nothing implements Export as PDF, so the palette does not offer it"
+            );
             s.shell.palette.replace_text("edit");
             let matches = palette::filtered(s);
             assert_eq!(matches.len(), 1);

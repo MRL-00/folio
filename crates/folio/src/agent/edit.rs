@@ -150,8 +150,7 @@ fn reject_extra_fields(
 }
 
 /// Build the prompt sent on stdin: instructions, document context, conversation so far, and the
-/// user's request. Calls only the part hooks so it works with either Phase 0 stubs or the real
-/// parts.
+/// user's request. Calls the part hooks for form fields, PDF page text and Markdown source.
 pub fn build_prompt(s: &AppState, request: &str, history: &[Message]) -> String {
     let mut prompt = String::new();
     prompt.push_str(
@@ -180,7 +179,7 @@ pub fn build_prompt(s: &AppState, request: &str, history: &[Message]) -> String 
                     prompt.push_str(&format!(
                         "- name: {}\n  kind: {}\n  label: {}\n  page: {}\n  current value: {}\n",
                         field.name,
-                        field.kind,
+                        field_kind_name(field.kind),
                         field.label,
                         field.page,
                         display_value(&field.value)
@@ -270,6 +269,15 @@ pub fn build_prompt(s: &AppState, request: &str, history: &[Message]) -> String 
     prompt.push_str(request.trim());
     prompt.push('\n');
     prompt
+}
+
+fn field_kind_name(kind: crate::forms::FieldKind) -> &'static str {
+    match kind {
+        crate::forms::FieldKind::Text => "text",
+        crate::forms::FieldKind::Checkbox => "checkbox",
+        crate::forms::FieldKind::Radio => "radio",
+        crate::forms::FieldKind::Dropdown => "dropdown",
+    }
 }
 
 fn display_value(value: &str) -> String {

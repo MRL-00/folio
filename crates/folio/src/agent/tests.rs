@@ -33,7 +33,7 @@ fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
 }
 
 fn test_state(installed: Installed) -> AppState {
-    AppState {
+    let mut state = AppState {
         agent: AgentState {
             provider: Provider::Claude,
             installed,
@@ -44,7 +44,12 @@ fn test_state(installed: Installed) -> AppState {
             empty_draft: TextEdit::new(""),
         },
         ..AppState::default()
-    }
+    };
+    assert!(crate::shell::open_path(
+        &mut state,
+        &crate::shared::fixture("Folio intake form.pdf")
+    ));
+    state
 }
 
 fn field_map(state: &AppState) -> HashMap<String, String> {
@@ -368,10 +373,11 @@ fn visible_reply_hides_the_edit_block_and_partial_fences() {
 
 #[test]
 fn prompt_includes_document_context_fields_and_fixed_format() {
-    let state = AppState::default();
+    let state = test_state(scene_installed_claude());
     let prompt = edit::build_prompt(&state, "Fill this in with my details", &[]);
-    assert!(prompt.contains("Document: Contractor Agreement.pdf (PDF)"));
-    assert!(prompt.contains("- name: name"));
+    assert!(prompt.contains("Document: Folio intake form.pdf (PDF)"));
+    assert!(prompt.contains("- name: full_name"));
+    assert!(prompt.contains("kind: text"));
     assert!(prompt.contains("Contractor full name"));
     assert!(prompt.contains("form_values"));
     assert!(prompt.contains("Fill this in with my details"));
@@ -438,19 +444,19 @@ fn fake_claude_on_path_streams_form_fill_applies_and_undoes() {
     let script = r#"#!/bin/sh
 input=$(cat)
 case "$input" in
-  *"Contractor Agreement.pdf"*) ;;
+  *"Folio intake form.pdf"*) ;;
   *) printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"missing document context"}'; exit 0 ;;
 esac
 case "$input" in
-  *"name: name"*) ;;
+  *"name: full_name"*) ;;
   *) printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"missing form fields"}'; exit 0 ;;
 esac
 printf '%s\n' '{"type":"system","subtype":"init"}'
 printf '%s\n' '{"type":"stream_event","event":{"type":"message_start","message":{}}}'
 printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Filled the contractor details."}}}'
 sleep 0.2
-printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"\n\n```folio\n{\"kind\":\"form_values\",\"values\":{\"name\":\"Aroha Patel\",\"email\":\"aroha@example.com\",\"ird\":\"049-123-456\",\"start\":\"3 Feb 2027\",\"rate\":\"$160 / hour\"}}\n```\n"}}}'
-printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"Filled the contractor details.\n\n```folio\n{\"kind\":\"form_values\",\"values\":{\"name\":\"Aroha Patel\",\"email\":\"aroha@example.com\",\"ird\":\"049-123-456\",\"start\":\"3 Feb 2027\",\"rate\":\"$160 / hour\"}}\n```\n"}]}}'
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"\n\n```folio\n{\"kind\":\"form_values\",\"values\":{\"full_name\":\"Aroha Patel\",\"email\":\"aroha@example.com\",\"ird_number\":\"049-123-456\",\"start_date\":\"3 Feb 2027\",\"hourly_rate\":\"$160 / hour\"}}\n```\n"}}}'
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"Filled the contractor details.\n\n```folio\n{\"kind\":\"form_values\",\"values\":{\"full_name\":\"Aroha Patel\",\"email\":\"aroha@example.com\",\"ird_number\":\"049-123-456\",\"start_date\":\"3 Feb 2027\",\"hourly_rate\":\"$160 / hour\"}}\n```\n"}]}}'
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Filled the contractor details."}'
 "#;
     let claude = write_script(&dir, "claude", script);
@@ -526,12 +532,15 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"F
     };
 
     let after = field_map(&state);
-    assert_eq!(after.get("name").map(String::as_str), Some("Aroha Patel"));
+    assert_eq!(after.get("full_name").map(String::as_str), Some("Aroha Patel"));
     assert_eq!(
         after.get("email").map(String::as_str),
         Some("aroha@example.com")
     );
-    assert_eq!(after.get("rate").map(String::as_str), Some("$160 / hour"));
+    assert_eq!(
+        after.get("hourly_rate").map(String::as_str),
+        Some("$160 / hour")
+    );
     assert!(state.agent.active.is_none());
 
     assert!(undo_change(&mut state, &key, assistant_id));
@@ -585,8 +594,9 @@ fn stop_cancels_the_running_process_and_marks_the_reply_stopped() {
 #[test]
 fn view_shows_each_state_and_undo_button_works() {
     let mut state = test_state(scene_installed_both());
+    let before = field_map(&state);
     scene_applied(&mut state, false);
-    let before_name = field_map(&state).get("name").cloned().unwrap_or_default();
+    let before_name = field_map(&state).get("full_name").cloned().unwrap_or_default();
     assert_eq!(before_name, "Aroha Patel");
     let mut rt = rune::Runtime::new(
         state,
@@ -626,10 +636,7 @@ fn view_shows_each_state_and_undo_button_works() {
             .as_ref()
             .is_some_and(|applied| applied.undone)
     );
-    assert_eq!(
-        field_map(&rt.state).get("name").map(String::as_str),
-        Some("Matt List")
-    );
+    assert_eq!(field_map(&rt.state), before);
 
     let mut streaming = test_state(scene_installed_both());
     scene_streaming(&mut streaming, false);
@@ -682,4 +689,29 @@ fn view_shows_each_state_and_undo_button_works() {
     rt.frame(0.0);
     assert!(rt.find("agent-quick-grammar").is_some());
     assert!(rt.find("agent-quick-fill").is_none());
+}
+
+#[test]
+fn ask_opens_the_panel_and_sends_the_prompt() {
+    let dir = temp_dir("ask");
+    let claude = write_script(
+        &dir,
+        "claude",
+        "#!/bin/sh\ncat >/dev/null\nsleep 1\n",
+    );
+    let mut state = test_state(Installed {
+        claude: Some(claude),
+        codex: None,
+    });
+    state.shell.agent_open = false;
+    ask(&mut state, "Fill this in with my details");
+    assert!(state.shell.agent_open, "Ask agent opens the panel");
+    let key = doc_key_for(&state);
+    let chat = state.agent.chats.get(&key).expect("chat created");
+    assert_eq!(chat.messages.len(), 2);
+    assert_eq!(chat.messages[0].role, Role::User);
+    assert_eq!(chat.messages[0].text, "Fill this in with my details");
+    assert_eq!(chat.messages[1].status, ReplyStatus::Streaming);
+    stop_run(&mut state);
+    let _ = fs::remove_dir_all(&dir);
 }

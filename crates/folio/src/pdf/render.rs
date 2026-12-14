@@ -435,10 +435,12 @@ impl ImageCache {
         self.failed.insert(key);
     }
 
+    #[cfg(test)]
     pub(super) fn total_bytes(&self) -> usize {
         self.total_bytes
     }
 
+    #[cfg(test)]
     pub(super) fn entry_count(&self) -> usize {
         self.entries.len()
     }

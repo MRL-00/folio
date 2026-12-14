@@ -237,7 +237,7 @@ fn page_row(
     ) {
         card = card.child(
             col()
-                .key(format!("forms-overlay-{page_index}"))
+                .key(format!("forms-overlay-host-{page_index}"))
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .child(overlay.w_full().h_full()),
         );
@@ -640,6 +640,7 @@ fn prepare_scene(s: &mut AppState, layout: Layout, theme: ThemeMode, agent_open:
     s.shell.settings_open = false;
     s.shell.agent_open = agent_open;
     s.shell.notice = None;
+    s.shell.appearance = Some(crate::shell::Appearance::from_theme(theme));
     s.forms.signed = false;
     if let Some(document) = crate::shared::sample_pdf_document() {
         if s.document.as_ref() != Some(&document) {

@@ -3,7 +3,7 @@
 //! Fetch the dylib with `scripts/fetch-pdfium.sh` before running PDF features. `rune bundle`
 //! stages `third_party/pdfium/lib/libpdfium.dylib` into `Contents/Resources/libpdfium.dylib`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use pdfium_render::prelude::{Pdfium, PdfiumError};
@@ -96,14 +96,4 @@ pub fn with_pdfium<T>(f: impl FnOnce(&Pdfium) -> Result<T, PdfiumError>) -> Resu
         Ok(pdfium) => f(pdfium).map_err(|e| format!("PDFium error: {e}")),
         Err(message) => Err(message.clone()),
     }
-}
-
-/// Open a PDF and return its page count. This is the Phase 0 PDF stub; Part 2 will keep the
-/// document open for rendering.
-pub fn page_count(path: &Path) -> Result<usize, String> {
-    with_pdfium(|pdfium| {
-        let document = pdfium.load_pdf_from_file(path, None)?;
-        Ok(document.pages().len() as usize)
-    })
-    .map_err(|message| format!("{}: {message}", path.display()))
 }

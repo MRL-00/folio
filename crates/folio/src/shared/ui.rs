@@ -86,15 +86,3 @@ pub fn kbd(label: impl Into<String>, t: Tokens) -> El {
         .border(1.0, t.line)
         .child(text(label.as_str()).font(TextStyle::new(10.5, 500.0)).color(t.muted))
 }
-
-/// A subtle rounded chip.
-pub fn chip(label: impl Into<String>, t: Tokens) -> El {
-    let label: String = label.into();
-    row()
-        .h(22.0)
-        .px(8.0)
-        .center()
-        .radius(99.0)
-        .border(1.0, t.line)
-        .child(text(label.as_str()).font(TextStyle::new(11.0, 500.0)).color(t.muted))
-}

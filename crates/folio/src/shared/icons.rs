@@ -1,4 +1,4 @@
-//! Small hand-picked 16pt line icons used by Folio's shell and stubs.
+//! Small hand-picked 16pt line icons used by Folio's shell and parts.
 
 use rune::Icon;
 

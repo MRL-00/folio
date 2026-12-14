@@ -1,8 +1,7 @@
 //! Folio — a lightweight macOS file viewer for PDFs and Markdown, built on Rune.
 //!
-//! Phase 0 wires the workspace, shared types and design tokens, the shell with its three
-//! layouts, and a stub view for each part. Run `cargo run -p folio`, or render a layout
-//! headlessly with `--snap` (see AGENTS.md).
+//! Wires the shell, PDF viewer, forms/signing, Markdown read/edit and agent panel into one
+//! app. Run `cargo run -p folio`, or render a scene headlessly with `--snap` (see AGENTS.md).
 
 #![forbid(unsafe_code)]
 
@@ -144,9 +143,9 @@ const SCENES: &[(&str, fn(&mut AppState))] = &[
 ];
 
 fn setup(s: &mut AppState, wake: rune::Waker) {
-    shell::setup(s, wake);
-    pdf::setup(s, wake);
-    markdown::setup(s, wake);
+    shell::setup(s, wake.clone());
+    pdf::setup(s, wake.clone());
+    markdown::setup(s, wake.clone());
     agent::setup(s, wake);
 }
 

@@ -1,5 +1,5 @@
-//! The ⌘K command palette: document commands filtered by the typed query, run against small
-//! hooks in the PDF, forms, Markdown and agent namespaces.
+//! The ⌘K command palette: document commands filtered by the typed query, dispatched to the
+//! PDF, forms, Markdown and agent modules.
 
 use rune::{Icon, Key, KeyEvent, Tx};
 
@@ -15,7 +15,6 @@ pub(crate) enum CommandAction {
     ExportFlattened,
     ToggleMarkdownEdit,
     JumpToHeading,
-    ExportMarkdownPdf,
     OpenFile,
     Settings,
 }
@@ -50,44 +49,35 @@ impl Command {
     }
 }
 
-/// Hooks into the other parts. Parts 2–5 expose their real action APIs later; these stubs keep
-/// every palette action flowing through one place and mirror the Phase 0 controls where they
-/// already exist.
+/// Hooks into the other parts. Every palette action goes through the owning module's public
+/// entry point.
 mod hooks {
+    use rune::Tx;
+
     use crate::shared::AppState;
 
-    pub(super) fn agent_ask(s: &mut AppState, _prompt: &str) {
-        // Stub: Part 5 should run the prompt through agent::ask and stream a reply.
-        s.shell.agent_open = true;
+    pub(super) fn agent_ask(s: &mut AppState, prompt: &str) {
+        crate::agent::ask(s, prompt);
     }
 
     pub(super) fn forms_sign(s: &mut AppState) {
-        // Stub: mirrors forms::toolbar until Part 3 exposes forms::toggle_signature.
-        s.forms.signed = !s.forms.signed;
+        crate::forms::toggle_signature(s);
     }
 
-    pub(super) fn forms_add_text(_s: &mut AppState) {
-        // Stub: Part 3 should call forms::add_text.
+    pub(super) fn forms_add_text(s: &mut AppState) {
+        crate::forms::add_text(s);
     }
 
-    pub(super) fn forms_export_flattened(_s: &mut AppState) {
-        // Stub: Part 3 should call forms::export_flattened.
+    pub(super) fn forms_export_flattened(s: &mut AppState, tx: &mut Tx) {
+        crate::forms::export_flattened(s, tx);
     }
 
-    pub(super) fn markdown_toggle_edit(s: &mut AppState) {
-        // Stub: mirrors markdown::toolbar until Part 4 exposes markdown::set_mode/toggle_mode.
-        s.markdown.mode = match s.markdown.mode {
-            crate::markdown::MarkdownMode::Read => crate::markdown::MarkdownMode::Edit,
-            crate::markdown::MarkdownMode::Edit => crate::markdown::MarkdownMode::Read,
-        };
+    pub(super) fn markdown_toggle_edit(s: &mut AppState, tx: &mut Tx) {
+        crate::markdown::toggle_mode(s, tx);
     }
 
-    pub(super) fn markdown_jump_heading(_s: &mut AppState) {
-        // Stub: Part 4 should call markdown::jump_to_heading.
-    }
-
-    pub(super) fn markdown_export_pdf(_s: &mut AppState) {
-        // Stub: Part 4 should call markdown::export_pdf.
+    pub(super) fn markdown_jump_heading(s: &mut AppState, tx: &mut Tx) {
+        let _ = crate::markdown::jump_to_heading(s, tx);
     }
 }
 
@@ -154,14 +144,6 @@ pub(crate) fn commands(s: &AppState) -> Vec<Command> {
                     "jump heading outline search",
                     CommandAction::JumpToHeading,
                 ),
-                Command::new(
-                    "cmd-export",
-                    &icons::ARROW_UP_RIGHT,
-                    "Export as PDF",
-                    "⇧⌘E",
-                    "export save pdf markdown",
-                    CommandAction::ExportMarkdownPdf,
-                ),
             ]
         }
         Some(DocumentKind::PlainText) => vec![
@@ -172,14 +154,6 @@ pub(crate) fn commands(s: &AppState) -> Vec<Command> {
                 "↵",
                 "agent ask summarise summary",
                 CommandAction::AgentAsk("summarise this file".to_owned()),
-            ),
-            Command::new(
-                "cmd-export",
-                &icons::ARROW_UP_RIGHT,
-                "Export as PDF",
-                "⇧⌘E",
-                "export save pdf",
-                CommandAction::ExportMarkdownPdf,
             ),
         ],
         None => vec![
@@ -272,19 +246,15 @@ pub(crate) fn run_action(s: &mut AppState, action: CommandAction, tx: &mut Tx) {
             close(s, tx);
         }
         CommandAction::ExportFlattened => {
-            hooks::forms_export_flattened(s);
+            hooks::forms_export_flattened(s, tx);
             close(s, tx);
         }
         CommandAction::ToggleMarkdownEdit => {
-            hooks::markdown_toggle_edit(s);
+            hooks::markdown_toggle_edit(s, tx);
             close(s, tx);
         }
         CommandAction::JumpToHeading => {
-            hooks::markdown_jump_heading(s);
-            close(s, tx);
-        }
-        CommandAction::ExportMarkdownPdf => {
-            hooks::markdown_export_pdf(s);
+            hooks::markdown_jump_heading(s, tx);
             close(s, tx);
         }
         CommandAction::OpenFile => {

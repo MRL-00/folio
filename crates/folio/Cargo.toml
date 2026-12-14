@@ -9,6 +9,7 @@ repository = "https://ampcode.com/@matts-workspace/file-viewer"
 
 [features]
 hot = ["rune/hot"]
+tooling = ["rune/tooling"]
 
 [dependencies]
 rune = { workspace = true }

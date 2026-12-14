@@ -146,6 +146,18 @@ fn doc_key_for(s: &AppState) -> PathBuf {
         .unwrap_or_default()
 }
 
+/// Whether the current document has an agent reply in progress or in its chat history.
+pub fn has_conversation(s: &AppState) -> bool {
+    if s.agent.active.is_some() {
+        return true;
+    }
+    let key = doc_key_for(s);
+    s.agent
+        .chats
+        .get(&key)
+        .is_some_and(|chat| !chat.messages.is_empty())
+}
+
 /// Store Rune's thread-safe waker so the background worker can wake `poll`.
 pub fn setup(s: &mut AppState, waker: Waker) {
     s.agent.waker = Some(waker);
@@ -427,6 +439,12 @@ impl QuickAction {
 
 fn run_quick(s: &mut AppState, action: QuickAction) {
     start_prompt(s, action.prompt().to_owned());
+}
+
+/// Command palette action: open the agent panel and send a prompt.
+pub fn ask(s: &mut AppState, prompt: &str) {
+    s.shell.agent_open = true;
+    start_prompt(s, prompt.to_owned());
 }
 
 fn start_prompt(s: &mut AppState, prompt: String) {
@@ -1048,9 +1066,14 @@ fn scene_base(s: &mut AppState, dark: bool, installed: Installed) {
     } else {
         ThemeMode::Light
     };
+    s.shell.appearance = Some(crate::shell::Appearance::from_theme(s.theme));
     s.shell.settings_open = false;
     s.shell.agent_open = true;
     s.shell.notice = None;
+    let path = crate::shared::fixture("Folio intake form.pdf");
+    if let Some(doc) = crate::shared::OpenDocument::from_path(&path) {
+        crate::shell::present_document(s, doc, false);
+    }
     s.agent = AgentState {
         provider: Provider::Claude,
         installed,

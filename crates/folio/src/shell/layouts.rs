@@ -222,7 +222,7 @@ fn sidebar_column(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
     } else {
         side = side
             .child(section_heading("Outline", t))
-            .child(crate::markdown::outline(s, _cx));
+            .child(crate::markdown::outline(s, cx));
     }
     side
 }
@@ -231,40 +231,20 @@ fn section_heading(label: &'static str, t: Tokens) -> El {
     text(label).font(typography::SMALL).color(t.muted).pt(10.0).pb(4.0).px(8.0)
 }
 
-fn markdown_outline(s: &AppState, t: Tokens) -> Vec<El> {
-    let mut out = Vec::new();
-    for raw in s.markdown.content.lines() {
-        let trimmed = raw.trim_start();
-        if !trimmed.starts_with('#') {
-            continue;
-        }
-        let level = trimmed.chars().take_while(|c| *c == '#').count();
-        let title = trimmed[level..].trim();
-        if title.is_empty() {
-            continue;
-        }
-        out.push(
-            text(title.to_owned())
-                .key(format!("outline-{}", out.len()))
-                .w_full()
-                .px(if level > 1 { 18.0 } else { 8.0 })
-                .py(4.0)
-                .font(TextStyle::new(12.0, 450.0))
-                .color(t.muted)
-                .truncate(),
-        );
-    }
-    if out.is_empty() {
-        out.push(text("No headings").font(typography::SMALL).color(t.muted).px(8.0).py(4.0));
-    }
-    out
-}
-
 fn command_bar(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
     let trailing = row().gap(2.0).items_center().child(open_button(t)).child(settings_button(t));
-    let mut body = col().key("body").grow(1.0).min_h(0.0).child(document_canvas(s, cx, t, 20.0));
+    let show_agent = s.shell.agent_open && crate::agent::has_conversation(s);
+    let mut body = col().key("body").grow(1.0).min_h(0.0).child(document_canvas(
+        s,
+        cx,
+        t,
+        if show_agent { 300.0 } else { 20.0 },
+    ));
     if s.shell.agent_open {
         body = body.child(command_palette(s, t));
+        if show_agent {
+            body = body.child(agent_panel_float(s, cx, t));
+        }
     } else {
         body = body.child(command_hint(t));
     }

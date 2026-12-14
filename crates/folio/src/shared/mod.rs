@@ -212,7 +212,7 @@ pub struct AppState {
     pub agent: crate::agent::AgentState,
 }
 
-/// Directory holding the sample documents used by scenes and recents during Phase 0.
+/// Directory holding the sample documents used by scenes and recents.
 /// Checks `FOLIO_FIXTURES`, the working directory, the executable's ancestors, then the
 /// manifest-relative repository path.
 pub fn fixture_dir() -> PathBuf {

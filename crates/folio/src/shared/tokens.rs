@@ -78,15 +78,11 @@ pub fn tokens(dark: bool) -> Tokens {
 /// Type styles from the mockup. Rune's default Inter stands in for SF Pro; the document
 /// heading uses Georgia as a dependable ui-serif.
 pub mod typography {
-    use rune::{Family, TextStyle};
+    use rune::TextStyle;
 
     pub const BODY: TextStyle = TextStyle::new(13.0, 400.0);
     pub const SMALL: TextStyle = TextStyle::new(11.5, 450.0);
     pub const MICRO: TextStyle = TextStyle::new(10.5, 500.0).tracking(0.04);
     pub const TITLE: TextStyle = TextStyle::new(15.0, 600.0);
-    pub const DOC_TITLE: TextStyle = TextStyle::new(19.0, 600.0).family(Family::Named("Georgia"));
-    pub const MD_H1: TextStyle = TextStyle::new(24.0, 600.0).tracking(-0.01);
-    pub const MD_H2: TextStyle = TextStyle::new(15.0, 600.0);
     pub const MONO: TextStyle = TextStyle::new(11.5, 450.0).mono();
-    pub const MONO_BODY: TextStyle = TextStyle::new(12.0, 450.0).mono();
 }

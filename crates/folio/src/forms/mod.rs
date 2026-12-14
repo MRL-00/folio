@@ -17,8 +17,7 @@ use crate::shared::{AppState, DocumentFile, OpenDocument};
 
 pub use model::{FieldInfo, FieldKind, Signature, SignatureKind};
 pub(crate) use model::{FreeText, Placement};
-#[allow(unused_imports)]
-pub use ui::{page_overlay, toolbar, view};
+pub use ui::{page_overlay, toolbar};
 
 pub(crate) const PAD_W: f32 = 360.0;
 pub(crate) const PAD_H: f32 = 150.0;
@@ -192,17 +191,6 @@ pub(crate) fn inner_mut(state: &mut AppState) -> &mut Inner {
     inner
 }
 
-pub(crate) fn effective_page_sizes(state: &AppState) -> Vec<(f32, f32)> {
-    let inner = inner_ref(state);
-    if !inner.page_sizes.is_empty() {
-        return inner.page_sizes.clone();
-    }
-    match &state.document {
-        Some(OpenDocument::Pdf(_)) => vec![(595.0, 842.0)],
-        _ => Vec::new(),
-    }
-}
-
 /// Describe every AcroForm field in the open PDF for the agent (Part 5).
 pub fn fields(state: &AppState) -> Vec<FieldInfo> {
     inner_ref(state)
@@ -352,6 +340,36 @@ pub(crate) fn select_signature_tool(state: &mut AppState) {
     state.forms.selected_placement = None;
     state.forms.selected_free_text = None;
     state.forms.signed = false;
+}
+
+/// Command palette action: toggle the signature pad open or closed.
+pub fn toggle_signature(state: &mut AppState) {
+    state.forms.tool = Tool::Plain;
+    state.forms.open_dropdown = None;
+    state.forms.selected_placement = None;
+    state.forms.selected_free_text = None;
+    if state.forms.pad_open {
+        state.forms.pad_open = false;
+        state.forms.pad_strokes.clear();
+    } else {
+        select_signature_tool(state);
+        state.forms.pad_open = true;
+        state.forms.pad_mode = PadMode::Draw;
+        state.forms.pad_strokes.clear();
+    }
+}
+
+/// Command palette action: toggle the free-text tool.
+pub fn add_text(state: &mut AppState) {
+    state.forms.tool = if state.forms.tool == Tool::Text {
+        Tool::Plain
+    } else {
+        state.forms.open_dropdown = None;
+        state.forms.placing_signature = None;
+        state.forms.selected_placement = None;
+        state.forms.selected_free_text = None;
+        Tool::Text
+    };
 }
 
 pub(crate) fn save_drawn_signature(state: &mut AppState) {
@@ -631,7 +649,7 @@ pub(crate) fn save_as(state: &mut AppState, path: &Path) -> Result<(), String> {
 }
 
 /// Export a flattened copy: values and placements are page content and no form fields remain.
-pub(crate) fn export_flattened(state: &mut AppState, path: &Path) -> Result<(), String> {
+pub(crate) fn export_flattened_to(state: &mut AppState, path: &Path) -> Result<(), String> {
     let bytes = build_current_pdf(state, true)?;
     write_atomic(path, &bytes)?;
     let name = path
@@ -640,6 +658,11 @@ pub(crate) fn export_flattened(state: &mut AppState, path: &Path) -> Result<(), 
         .unwrap_or_default();
     state.forms.notice = Some(format!("Exported flattened copy to {name}"));
     Ok(())
+}
+
+/// Command palette action: open the native save dialog for a flattened copy.
+pub fn export_flattened(state: &mut AppState, tx: &mut Tx) {
+    export_dialog(state, tx);
 }
 
 fn ensure_pdf_extension(path: PathBuf) -> PathBuf {
@@ -702,7 +725,7 @@ pub(crate) fn export_dialog(state: &mut AppState, tx: &mut Tx) {
         match result {
             Ok(Some(path)) => {
                 let path = ensure_pdf_extension(path);
-                if let Err(err) = export_flattened(s, &path) {
+                if let Err(err) = export_flattened_to(s, &path) {
                     s.forms.notice = Some(err);
                 }
             }
@@ -780,6 +803,9 @@ fn scene_enter(state: &mut AppState, dark: bool) -> &mut Inner {
             crate::shell::present_document(state, document, false);
         }
     }
+    state.pdf.zoom = 0.72;
+    state.pdf.zoom_percent = 72;
+    state.pdf.zoom_mode = crate::pdf::ZoomMode::Manual;
     let inner = inner_mut(state);
     let values = [
         ("full_name", "Matt List"),
@@ -1169,7 +1195,7 @@ mod tests {
             });
         }
         let flat = std::env::temp_dir().join(format!("folio-flat-{}.pdf", std::process::id()));
-        export_flattened(&mut state, &flat).unwrap();
+        export_flattened_to(&mut state, &flat).unwrap();
         assert_eq!(field_count(&flat), 0);
         assert!(std::fs::metadata(&flat).unwrap().len() > 5000);
         let _ = std::fs::remove_file(&flat);
@@ -1188,7 +1214,7 @@ mod tests {
             .padding(20.0)
             .gap(12.0)
             .child(toolbar(s, cx))
-            .child(view(s, cx))
+            .child(crate::pdf::view(s, cx))
     }
 
     fn click_key(rt: &mut rune::Runtime<AppState>, key: &str) {
@@ -1431,5 +1457,51 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(flat.is_file());
         assert_eq!(field_count(&flat), 0);
+    }
+
+    #[test]
+    fn overlay_tracks_pdf_zoom_and_renders_on_every_page() {
+        let path = fixture_copy("overlay-zoom.pdf");
+        for zoom in [1.0_f32, 1.5_f32] {
+            let mut state = open_pdf_state(&path);
+            state.pdf.zoom = zoom;
+            state.pdf.zoom_percent = (zoom * 100.0).round() as u32;
+            state.pdf.zoom_mode = crate::pdf::ZoomMode::Manual;
+            state.pdf.pending_scroll = Some(0);
+            let mut rt = rune::Runtime::new(
+                state,
+                test_view,
+                (1080.0, 720.0),
+                rune::Env::new(false, 1.0),
+            );
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            let (_, full_y) = rt.find("field-full_name").expect("full_name overlay");
+            let (_, email_y) = rt.find("field-email").expect("email overlay");
+            let expected = 40.0 * zoom;
+            assert!(
+                ((email_y - full_y) - expected).abs() < 1.5,
+                "field spacing must scale with zoom {zoom}: got {} vs {expected}",
+                email_y - full_y
+            );
+        }
+
+        let mut state = open_pdf_state(&path);
+        state.pdf.zoom_mode = crate::pdf::ZoomMode::Manual;
+        state.pdf.pending_scroll = Some(1);
+        let mut rt = rune::Runtime::new(
+            state,
+            test_view,
+            (1080.0, 720.0),
+            rune::Env::new(false, 1.0),
+        );
+        rt.frame(0.0);
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(
+            rt.find("field-declaration_name").is_some(),
+            "page 2's declaration field overlay renders over the rendered page"
+        );
     }
 }
