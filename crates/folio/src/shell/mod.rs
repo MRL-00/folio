@@ -43,6 +43,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::markdown::on_key(s, ev, tx) {
+        return true;
+    }
     match ev.key {
         Key::Command('k') => {
             s.shell.agent_open = !s.shell.agent_open;
@@ -73,9 +76,10 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Keep the native window chrome in step with Folio's theme, including scenes and persisted
 /// preferences that change `s.theme` without going through a Settings click.
-pub fn poll(s: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    let changed = crate::markdown::poll(s, now, tx);
     if s.shell.applied_theme == Some(s.theme) {
-        return false;
+        return changed;
     }
     s.shell.applied_theme = Some(s.theme);
     tx.set_color_scheme(s.theme.color_scheme());

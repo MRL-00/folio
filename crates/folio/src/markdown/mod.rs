@@ -1,13 +1,32 @@
-//! Markdown read and edit views (Part 4). Phase 0 renders a lightweight preview of the opened
-//! file and a source-view stub; Part 4 swaps in rune-kit's markdown, mermaid and math rendering
-//! plus its code editor.
+//! Markdown reading and editing (Part 4): rune-kit's Markdown view with diagrams, math,
+//! tables, syntax-highlighted code, task lists and relative images; rune-kit's code editor
+//! for editing; save, external reload, outline, and the agent text/undo contract.
 
-use std::path::Path;
+mod parse;
+mod theme;
 
-use rune::{Color, Cx, El, TextStyle, col, el, icon, row, text};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::SystemTime;
+
+use rune::{
+    Cursor, Cx, El, Image, ImageCache, KeyEvent, ScrollPos, ScrollSpec, TextEdit, TextHighlight, TextStyle, Tx, Waker, col,
+    el, row, text as text_el,
+};
+use rune_kit::math;
+use rune_kit::{CodeEditor, CodeLayoutHandle, Highlight, Markdown, MissingImage};
 
 use crate::shared::tokens::typography;
-use crate::shared::{AppState, DocumentKind, Tokens, icons, tokens};
+use crate::shared::{AppState, DocumentKind, Layout, OpenDocument, ThemeMode, Tokens, icons, tokens};
+
+use parse::Heading;
+
+const LINE_HEIGHT: f32 = 20.0;
+const CONTENT_WIDTH: f32 = 620.0;
+const HIGHLIGHT_SECONDS: f64 = 1.8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MarkdownMode {
@@ -16,48 +35,423 @@ pub enum MarkdownMode {
     Edit,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DiskStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+fn disk_stamp(path: &Path) -> Option<DiskStamp> {
+    std::fs::metadata(path).ok().map(|m| DiskStamp { modified: m.modified().ok(), len: m.len() })
+}
+
 pub struct MarkdownState {
     pub mode: MarkdownMode,
     pub content: String,
-    pub path: Option<std::path::PathBuf>,
+    pub path: Option<PathBuf>,
+    saved_text: String,
+    plain_text: bool,
+    edit: TextEdit,
+    edit_layout: CodeLayoutHandle,
+    math: math::Client,
+    images: Option<Rc<ImageCache>>,
+    disk: Option<DiskStamp>,
+    last_disk_check: f64,
+    save_error: Option<String>,
+    changed_ranges: Vec<Range<usize>>,
+    changed_until: f64,
+    read_scroll: Rc<Cell<f32>>,
+    read_viewport_top: Cell<f32>,
+    heading_layouts: RefCell<Vec<Option<f32>>>,
+    image_handles: Rc<RefCell<HashMap<PathBuf, Image>>>,
+    image_progress: Cell<usize>,
 }
 
 impl Default for MarkdownState {
     fn default() -> Self {
-        Self { mode: MarkdownMode::Read, content: String::new(), path: None }
+        Self {
+            mode: MarkdownMode::Read,
+            content: String::new(),
+            path: None,
+            saved_text: String::new(),
+            plain_text: false,
+            edit: TextEdit::default(),
+            edit_layout: CodeLayoutHandle::new(),
+            math: math::Client::default(),
+            images: None,
+            disk: None,
+            last_disk_check: -10.0,
+            save_error: None,
+            changed_ranges: Vec::new(),
+            changed_until: 0.0,
+            read_scroll: Rc::new(Cell::new(0.0)),
+            read_viewport_top: Cell::new(48.0),
+            heading_layouts: RefCell::new(Vec::new()),
+            image_handles: Rc::new(RefCell::new(HashMap::new())),
+            image_progress: Cell::new(0),
+        }
     }
 }
 
-pub fn open_file(state: &mut MarkdownState, path: &Path) {
-    state.path = Some(path.to_path_buf());
-    state.mode = MarkdownMode::Read;
-    state.content = std::fs::read_to_string(path).unwrap_or_default();
-    if state.content.is_empty() {
-        state.content = format!("# {}\n\nOpened with Folio.", path.file_name().and_then(|n| n.to_str()).unwrap_or("Document"));
+impl MarkdownState {
+    fn is_dirty(&self) -> bool {
+        self.content != self.saved_text
     }
+
+    fn clear_changes(&mut self) {
+        self.changed_ranges.clear();
+        self.changed_until = 0.0;
+    }
+
+    fn set_changes(&mut self, ranges: Vec<Range<usize>>) {
+        if ranges.is_empty() {
+            self.changed_ranges.clear();
+            self.changed_until = 0.0;
+        } else {
+            self.changed_ranges = ranges;
+            self.changed_until = f64::INFINITY;
+        }
+    }
+}
+
+fn is_text_document(state: &AppState) -> bool {
+    matches!(
+        state.document.as_ref().map(|doc| doc.kind()),
+        Some(DocumentKind::Markdown) | Some(DocumentKind::PlainText)
+    )
+}
+
+fn is_markdown_document(state: &AppState) -> bool {
+    matches!(state.document.as_ref().map(|doc| doc.kind()), Some(DocumentKind::Markdown))
+}
+
+fn is_plain_extension(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
+        Some("txt" | "text")
+    )
+}
+
+/// Called by the shell when a Markdown or plain-text file is presented.
+pub fn open_file(state: &mut MarkdownState, path: &Path) {
+    let content = std::fs::read_to_string(path).unwrap_or_default();
+    let plain = is_plain_extension(path);
+    state.path = Some(path.to_path_buf());
+    state.plain_text = plain;
+    state.mode = if plain { MarkdownMode::Edit } else { MarkdownMode::Read };
+    state.content = content.clone();
+    state.saved_text = content.clone();
+    let mut edit = TextEdit::new(content);
+    edit.set_caret(0);
+    state.edit = edit;
+    state.edit_layout = CodeLayoutHandle::new();
+    state.disk = disk_stamp(path);
+    state.last_disk_check = -10.0;
+    state.save_error = None;
+    state.clear_changes();
+    state.read_scroll.set(0.0);
+    state.heading_layouts.borrow_mut().clear();
+    state.image_handles.borrow_mut().clear();
+    state.image_progress.set(0);
+}
+
+/// Built at app startup: attaches background wakeups for math rendering and image decoding.
+pub fn setup(state: &mut AppState, wake: Waker) {
+    state.markdown.math.set_waker(wake.clone());
+    state.markdown.images = Some(Rc::new(ImageCache::new(wake)));
+}
+
+/// Polled each frame: math render completion, the brief change-highlight timer, and
+/// reloading a clean document when its file changes on disk.
+pub fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
+    let mut changed = state.markdown.math.changed();
+
+    let image_progress = {
+        let handles = state.markdown.image_handles.borrow();
+        handles.values().filter(|img| img.is_ready() || img.error().is_some()).count()
+    };
+    if image_progress != state.markdown.image_progress.get() {
+        state.markdown.image_progress.set(image_progress);
+        changed = true;
+    }
+
+    if !state.markdown.changed_ranges.is_empty() {
+        if state.markdown.changed_until.is_infinite() {
+            state.markdown.changed_until = now + HIGHLIGHT_SECONDS;
+            changed = true;
+        } else if now >= state.markdown.changed_until {
+            state.markdown.clear_changes();
+            changed = true;
+        }
+    }
+
+    if now - state.markdown.last_disk_check >= 0.5 {
+        state.markdown.last_disk_check = now;
+        let Some(path) = state.markdown.path.clone() else { return changed };
+        if !is_text_document(state) {
+            return changed;
+        }
+        if state.markdown.is_dirty() {
+            return changed;
+        }
+        let Some(stamp) = disk_stamp(&path) else { return changed };
+        if state.markdown.disk.as_ref() == Some(&stamp) {
+            return changed;
+        }
+        if let Ok(new_content) = std::fs::read_to_string(&path) {
+            if new_content != state.markdown.content && !state.markdown.is_dirty() {
+                state.markdown.content = new_content.clone();
+                state.markdown.saved_text = new_content.clone();
+                let mut edit = TextEdit::new(new_content);
+                edit.set_caret(0);
+                state.markdown.edit = edit;
+                state.markdown.edit_layout = CodeLayoutHandle::new();
+                state.markdown.save_error = None;
+                state.markdown.clear_changes();
+                state.markdown.heading_layouts.borrow_mut().clear();
+                changed = true;
+            }
+            state.markdown.disk = Some(stamp);
+        }
+    }
+    changed
+}
+
+/// Keyboard commands owned by Part 4 (⌘E Read/Edit, ⌘S save).
+pub fn on_key(state: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.is_command('e') && !ev.mods.shift {
+        if !state.shell.settings_open && is_markdown_document(state) {
+            toggle_mode(state, tx);
+            return true;
+        }
+        return false;
+    }
+    if ev.is_command('s') && !ev.mods.shift {
+        if is_text_document(state) {
+            save(state);
+            return true;
+        }
+        return false;
+    }
+    false
+}
+
+/// Window-wide capture hook so ⌘E still reaches the toggle when the code editor has focus.
+pub fn on_key_capture(state: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    on_key(state, ev, tx)
+}
+
+pub fn save(state: &mut AppState) -> bool {
+    if !is_text_document(state) {
+        return false;
+    }
+    let Some(path) = state.markdown.path.clone() else {
+        state.markdown.save_error = Some("No file to save".to_owned());
+        return false;
+    };
+    match std::fs::write(&path, state.markdown.content.as_bytes()) {
+        Ok(()) => {
+            state.markdown.saved_text = state.markdown.content.clone();
+            state.markdown.save_error = None;
+            state.markdown.disk = disk_stamp(&path);
+            true
+        }
+        Err(err) => {
+            state.markdown.save_error = Some(format!("Couldn't save: {err}"));
+            false
+        }
+    }
+}
+
+/// The current Markdown or plain-text document's source, for the agent panel (Part 5).
+pub fn text(state: &AppState) -> Option<String> {
+    if !is_text_document(state) {
+        return None;
+    }
+    Some(state.markdown.content.clone())
+}
+
+/// Replaces the document text as one undo step and briefly highlights the changed blocks.
+pub fn replace_text(state: &mut AppState, new_text: String) {
+    if !is_text_document(state) {
+        return;
+    }
+    if state.markdown.content == new_text {
+        return;
+    }
+    let old = state.markdown.content.clone();
+    state.markdown.edit.replace_text_recorded(new_text.clone());
+    state.markdown.content = new_text;
+    state.markdown.save_error = None;
+    let ranges = parse::changed_ranges(&old, &state.markdown.content);
+    state.markdown.set_changes(ranges);
+}
+
+/// Undoes the most recent recorded change (editor typing, task toggle, or agent edit).
+pub fn undo(state: &mut AppState) {
+    if !is_text_document(state) {
+        return;
+    }
+    let before = state.markdown.edit.text.clone();
+    state.markdown.edit.undo();
+    let after = state.markdown.edit.text.clone();
+    if before == after {
+        return;
+    }
+    state.markdown.content = after;
+    state.markdown.save_error = None;
+    let ranges = parse::changed_ranges(&before, &state.markdown.content);
+    state.markdown.set_changes(ranges);
+}
+
+fn set_programmatic_text(state: &mut AppState, new_text: String, highlight: bool) -> bool {
+    if state.markdown.content == new_text {
+        return false;
+    }
+    let old = state.markdown.content.clone();
+    state.markdown.edit.replace_text_recorded(new_text.clone());
+    state.markdown.content = new_text;
+    state.markdown.save_error = None;
+    if highlight {
+        let ranges = parse::changed_ranges(&old, &state.markdown.content);
+        state.markdown.set_changes(ranges);
+    } else {
+        state.markdown.clear_changes();
+    }
+    true
+}
+
+fn toggle_task(state: &mut AppState, marker_offset: usize, checked: bool) {
+    let mut new_text = state.markdown.content.clone();
+    let pos = marker_offset.saturating_add(1);
+    if pos >= new_text.len() {
+        return;
+    }
+    if !matches!(new_text.as_bytes()[pos], b' ' | b'x' | b'X' | b'~') {
+        return;
+    }
+    if !new_text.is_char_boundary(pos) || !new_text.is_char_boundary(pos + 1) {
+        return;
+    }
+    new_text.replace_range(pos..pos + 1, if checked { "x" } else { " " });
+    if !set_programmatic_text(state, new_text, false) {
+        return;
+    }
+    if state.markdown.path.is_some() {
+        save(state);
+    }
+}
+
+fn switch_mode(state: &mut AppState, target: MarkdownMode, tx: &mut Tx) {
+    if !is_markdown_document(state) || state.markdown.mode == target {
+        return;
+    }
+    let headings = parse::headings(&state.markdown.content);
+    match (state.markdown.mode, target) {
+        (MarkdownMode::Read, MarkdownMode::Edit) => {
+            let heading = current_read_heading(&state.markdown, &headings);
+            let line = heading.as_ref().map(|h| h.line).unwrap_or(0);
+            let offset = heading.as_ref().map(|h| h.offset).unwrap_or(0);
+            state.markdown.mode = MarkdownMode::Edit;
+            if offset <= state.markdown.edit.text.len() && state.markdown.edit.text.is_char_boundary(offset) {
+                state.markdown.edit.set_caret(offset);
+            }
+            let y = line as f32 * LINE_HEIGHT + 12.0;
+            tx.scroll_to_y("markdown-editor/scroll-scroll-area/scroll", y);
+            tx.focus_in("markdown-editor", "input", true);
+        }
+        (MarkdownMode::Edit, MarkdownMode::Read) => {
+            let top_line = state
+                .markdown
+                .edit_layout
+                .read_anchor()
+                .map(|anchor| anchor.line)
+                .unwrap_or_else(|| (state.markdown.edit_layout.scroll_offset()[1] / LINE_HEIGHT).max(0.0) as usize);
+            let heading_index = headings
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, h)| h.line <= top_line)
+                .map(|(i, _)| i);
+            state.markdown.mode = MarkdownMode::Read;
+            if let Some(index) = heading_index.or_else(|| (!headings.is_empty()).then_some(0)) {
+                tx.scroll_key_to(headings[index].key(index), 10.0);
+            } else {
+                tx.scroll_to_y("markdown-scroll", top_line as f32 * 22.0);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn toggle_mode(state: &mut AppState, tx: &mut Tx) {
+    let target = if state.markdown.mode == MarkdownMode::Read { MarkdownMode::Edit } else { MarkdownMode::Read };
+    switch_mode(state, target, tx);
+}
+
+fn current_read_heading(state: &MarkdownState, headings: &[Heading]) -> Option<Heading> {
+    if headings.is_empty() {
+        return None;
+    }
+    let scroll = state.read_scroll.get();
+    let top = state.read_viewport_top.get();
+    let probe = top + scroll + 40.0;
+    let layouts = state.heading_layouts.borrow();
+    let mut best: Option<usize> = None;
+    for (index, layout) in layouts.iter().enumerate().take(headings.len()) {
+        let Some(y) = layout else { continue };
+        if *y <= probe {
+            best = Some(index);
+        } else if best.is_none() {
+            return Some(headings[index].clone());
+        }
+    }
+    if let Some(index) = best {
+        return Some(headings[index].clone());
+    }
+    let estimated_line = (scroll / 22.0).max(0.0) as usize + 1;
+    let index = headings.iter().rposition(|h| h.line <= estimated_line).unwrap_or(0);
+    Some(headings[index].clone())
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = tokens(s.theme.is_dark());
     let Some(doc) = &s.document else { return col() };
-    if doc.kind() == DocumentKind::PlainText {
-        return plain_text_page(s, t);
+    if doc.kind() == DocumentKind::PlainText || s.markdown.plain_text {
+        return edit_page(s, cx, t);
     }
     match s.markdown.mode {
         MarkdownMode::Read => read_page(s, cx, t),
-        MarkdownMode::Edit => edit_page(s, t),
+        MarkdownMode::Edit => edit_page(s, cx, t),
     }
 }
 
-fn page_shell(t: Tokens) -> El {
+fn available_width(s: &AppState, cx: &Cx<AppState>) -> f32 {
+    let (win_w, _) = cx.window_size();
+    let mut avail = win_w;
+    match s.layout {
+        Layout::Floating => {
+            avail -= 20.0 + if s.shell.agent_open { 300.0 } else { 20.0 };
+        }
+        Layout::Sidebar => {
+            avail -= 188.0 + 40.0 + if s.shell.agent_open { 280.0 } else { 0.0 };
+        }
+        Layout::CommandBar => {
+            avail -= 40.0;
+        }
+    }
+    avail.clamp(280.0, CONTENT_WIDTH)
+}
+
+fn reserved_bottom(s: &AppState) -> f32 {
+    if s.layout == Layout::Floating { 64.0 } else { 12.0 }
+}
+
+fn page_card(t: Tokens) -> El {
     col()
         .key("markdown-page")
         .w_full()
-        .max_w(620.0)
-        .min_h(600.0)
-        .px(40.0)
-        .pt(32.0)
-        .pb(36.0)
+        .max_w(CONTENT_WIDTH)
         .gap(0.0)
         .fill(t.page)
         .radius(4.0)
@@ -65,177 +459,257 @@ fn page_shell(t: Tokens) -> El {
         .shadow(0.0, 12.0, t.page_shadow)
 }
 
-fn read_page(s: &AppState, _cx: &mut Cx<AppState>, t: Tokens) -> El {
-    let source = if s.markdown.content.is_empty() {
-        "# Folio\n\nA tiny, fast viewer for the files you open every day.\n\n## Features\n\n- PDF forms and signatures\n- Markdown you can read and edit\n- An agent that works inside the document\n\n## Roadmap\n\n- [x] Fill and sign PDFs\n- [ ] Images and CSV\n\n## Install\n\n`brew install --cask folio`"
-    } else {
-        s.markdown.content.as_str()
-    };
-    let mut body = page_shell(t);
-    for raw in source.lines() {
-        let line = raw.trim_end();
-        if line.trim().is_empty() {
-            body = body.child(el().h(8.0));
-        } else if let Some(title) = line.strip_prefix("# ") {
-            body = body.child(
-                text(title)
-                    .key("md-h1")
-                    .w_full()
-                    .wrap()
-                    .font(typography::MD_H1)
-                    .color(t.fg)
-                    .mb(10.0),
-            );
-        } else if let Some(title) = line.strip_prefix("## ") {
-            body = body.child(
-                text(title)
-                    .w_full()
-                    .wrap()
-                    .font(typography::MD_H2)
-                    .color(t.fg)
-                    .mt(14.0)
-                    .mb(6.0),
-            );
-        } else if let Some(task) = line.strip_prefix("- [x] ").or_else(|| line.strip_prefix("- [X] ")) {
-            body = body.child(check_line(task, true, t));
-        } else if let Some(task) = line.strip_prefix("- [ ] ") {
-            body = body.child(check_line(task, false, t));
-        } else if let Some(item) = line.strip_prefix("- ") {
-            body = body.child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .items_start()
-                    .mb(2.0)
-                    .child(text("•").font(TextStyle::new(13.5, 450.0)).color(t.muted))
-                    .child(text(item).grow(1.0).wrap().font(TextStyle::new(13.5, 450.0).lh(22.0)).color(t.fg)),
-            );
-        } else if line.starts_with('`') && line.ends_with('`') && line.len() > 2 {
-            let code = line.trim_matches('`');
-            body = body.child(
-                row()
-                    .key("md-code")
-                    .w_fit()
-                    .mb(10.0)
-                    .gap(0.0)
-                    .child(
-                        text(code)
-                            .px(5.0)
-                            .py(1.0)
-                            .radius(4.0)
-                            .fill(t.hover)
-                            .font(typography::MONO)
-                            .color(t.fg),
-                    ),
-            );
-        } else {
-            body = body.child(
-                text(line)
-                    .w_full()
-                    .wrap()
-                    .font(TextStyle::new(13.5, 450.0).lh(22.0))
-                    .color(t.fg)
-                    .mb(10.0),
-            );
+fn resolve_image_path(base_dir: &Path, src: &str) -> Option<PathBuf> {
+    let src = src.trim();
+    if src.is_empty() || src.starts_with("http://") || src.starts_with("https://") || src.starts_with("data:") {
+        return None;
+    }
+    let src = src.strip_prefix("file://").unwrap_or(src);
+    let src = src.split(['?', '#']).next().unwrap_or(src);
+    let decoded = percent_decode(src);
+    let path = Path::new(&decoded);
+    let path = if path.is_absolute() { path.to_path_buf() } else { base_dir.join(path) };
+    path.is_file().then(|| path.canonicalize().unwrap_or(path))
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| -> Option<u8> {
+                match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    _ => None,
+                }
+            };
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
+}
+
+fn handle_link(state: &mut AppState, url: &str, tx: &mut Tx) {
+    let url = url.trim();
+    if url.is_empty() {
+        return;
+    }
+    if let Some(fragment) = url.strip_prefix('#') {
+        let target = parse::slugify(fragment);
+        let headings = parse::headings(&state.markdown.content);
+        if let Some((index, heading)) = headings.iter().enumerate().find(|(_, h)| h.slug() == target || h.title.eq_ignore_ascii_case(fragment)) {
+            if state.markdown.mode == MarkdownMode::Edit {
+                state.markdown.mode = MarkdownMode::Read;
+            }
+            tx.scroll_key_to(heading.key(index), 10.0);
+        }
+        return;
+    }
+    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
+        if let Err(err) = tx.open_url(url) {
+            state.shell.notice = Some(format!("Couldn't open link: {err}"));
+        }
+        return;
+    }
+    if let Some(base) = state.markdown.path.as_ref().and_then(|p| p.parent()) {
+        let decoded = percent_decode(url);
+        if let Some(path) = resolve_image_path(base, &decoded).or_else(|| {
+            let path = base.join(decoded.split(['?', '#']).next().unwrap_or(&decoded));
+            path.is_file().then_some(path)
+        }) {
+            if let Some(doc) = OpenDocument::from_path(&path) {
+                crate::shell::present_document(state, doc, true);
+                return;
+            }
         }
     }
-    body.child(
-        text("Markdown read stub · Part 4 adds rich reading with diagrams, maths and task lists")
-            .w_full()
-            .wrap()
-            .font(typography::SMALL)
-            .color(t.muted)
-            .mt(14.0),
-    )
-}
-
-fn check_line(label: &str, done: bool, t: Tokens) -> El {
-    row()
-        .w_full()
-        .gap(8.0)
-        .items_center()
-        .mb(4.0)
-        .child(
-            el()
-                .size(13.0, 13.0)
-                .radius(4.0)
-                .fill(if done { t.accent } else { Color::TRANSPARENT })
-                .border(if done { 0.0 } else { 1.5 }, t.muted)
-                .center()
-                .children(done.then(|| icon(&icons::CHECK, 9.0).color(t.accent_fg))),
-        )
-        .child(text(label).font(TextStyle::new(13.0, 450.0)).color(t.fg))
-}
-
-fn edit_page(s: &AppState, t: Tokens) -> El {
-    let source = if s.markdown.content.is_empty() {
-        "# Folio\n\nA tiny, fast viewer for the files you open every day.\n\n## Features\n\n- PDF forms and signatures\n- Markdown you can read and edit\n- An agent that works inside the document\n\n## Install\n\n`brew install --cask folio`".to_owned()
-    } else {
-        s.markdown.content.clone()
-    };
-    let mut lines = col().key("md-source").w_full().gap(0.0);
-    for raw in source.lines() {
-        let (line, color) = if raw.starts_with('#') {
-            (raw.to_owned(), t.accent)
-        } else if raw.starts_with('-') || raw.starts_with('`') {
-            (raw.to_owned(), t.muted)
-        } else {
-            (raw.to_owned(), t.fg)
-        };
-        let display = if line.is_empty() { " ".to_owned() } else { line };
-        lines = lines.child(
-            text(display)
-                .w_full()
-                .wrap()
-                .font(typography::MONO_BODY)
-                .color(color),
-        );
+    if let Err(err) = tx.open_url(url) {
+        state.shell.notice = Some(format!("Couldn't open link: {err}"));
     }
-    page_shell(t)
+}
+
+fn read_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
+    let dark = s.theme.is_dark();
+    let k = theme::kit(t, dark);
+    let width = available_width(s, cx);
+    let text_width = (width - 80.0).max(220.0);
+    let style = theme::markdown_style(t, dark, text_width);
+    let headings = parse::headings(&s.markdown.content);
+    let (_, win_h) = cx.window_size();
+    let bottom_pad = if s.layout == Layout::Floating { 88.0 } else { 28.0 };
+    let card_min_h = (win_h - 40.0 - 8.0 - bottom_pad).max(320.0);
+
+    // Cache heading positions in unscrolled layout coordinates for Read -> Edit scroll sync.
+    if let Some(rect) = cx.layout("markdown-scroll") {
+        s.markdown.read_viewport_top.set(rect[1]);
+    }
+    {
+        let mut layouts = s.markdown.heading_layouts.borrow_mut();
+        layouts.resize(headings.len(), None);
+        for (index, heading) in headings.iter().enumerate() {
+            if let Some(rect) = cx.layout(&heading.key(index)) {
+                layouts[index] = Some(rect[1]);
+            }
+        }
+    }
+
+    let block_keys: Vec<(usize, String)> =
+        headings.iter().enumerate().map(|(index, h)| (h.offset, h.key(index))).collect();
+
+    let mut highlight_items: Vec<(Range<usize>, Highlight)> = Vec::new();
+    for range in &s.markdown.changed_ranges {
+        highlight_items.push((
+            range.clone(),
+            Highlight::new().bg(t.accent_soft).ring(t.accent.alpha(0.55), 1.0).pad(2.0).radius(3.0),
+        ));
+    }
+
+    let images = s.markdown.images.clone();
+    let image_handles = s.markdown.image_handles.clone();
+    let base_dir = s.markdown.path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf));
+    let scale = cx.env().scale.max(1.0);
+    let image_fn = move |src: &str| -> Option<Image> {
+        let cache = images.as_ref()?;
+        let base = base_dir.as_ref()?;
+        let path = resolve_image_path(base, src)?;
+        let mut handles = image_handles.borrow_mut();
+        if let Some(image) = handles.get(&path) {
+            return Some(image.clone());
+        }
+        let image = cache.file(&path, text_width, scale);
+        handles.insert(path, image.clone());
+        Some(image)
+    };
+
+    let md = Markdown::new(s.markdown.content.clone())
+        .key("md-doc")
+        .style(style)
+        .selectable(true)
+        .wrap_anywhere(true)
+        .scroll_wide(true)
+        .windowed(true)
+        .missing_image(MissingImage::AltText)
+        .block_keys(block_keys)
+        .highlights(highlight_items)
+        .images(image_fn)
+        .on_link_tx(|s: &mut AppState, url, tx| handle_link(s, url, tx))
+        .on_task_tx(|s: &mut AppState, _key, marker, checked, _tx| toggle_task(s, marker, checked))
+        .build(&k);
+
+    let scroll_cell = s.markdown.read_scroll.clone();
+    let content = col()
+        .key("markdown-scroll-content")
+        .w_full()
+        .items_center()
+        .px(10.0)
+        .pt(0.0)
+        .pb(bottom_pad)
+        .child(
+            page_card(t)
+                .min_h(card_min_h)
+                .px(40.0)
+                .pt(30.0)
+                .pb(40.0)
+                .child(md),
+        );
+
+    col()
+        .key("markdown-scroll")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .on_scroll_offset(move |pos: ScrollPos| {
+            scroll_cell.set(pos.offset[1]);
+        })
+        .child(content)
+}
+
+fn edit_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
+    let dark = s.theme.is_dark();
+    let k = theme::kit(t, dark);
+    let (_, win_h) = cx.window_size();
+    let card_h = (win_h - 40.0 - 8.0 - reserved_bottom(s)).max(320.0);
+    let editor_h = (card_h - 76.0).max(180.0);
+    let mono = TextStyle::new(12.0, 450.0).mono().lh(LINE_HEIGHT);
+
+    let mut editor = CodeEditor::new(&s.markdown.edit)
+        .plain()
+        .width(None)
+        .height(editor_h)
+        .style(mono)
+        .padding(12.0, 10.0)
+        .line_numbers(true)
+        .highlight_active_line(true)
+        .highlight_matching_brackets(true)
+        .tab_width(2)
+        .wrap(true)
+        .wrap_anywhere(true)
+        .scroll_bar(true)
+        .layout_handle(&s.markdown.edit_layout)
+        .on_edit(|s: &mut AppState| &mut s.markdown.edit)
+        .on_change(|s: &mut AppState, _tx| {
+            s.markdown.content = s.markdown.edit.text.clone();
+            s.markdown.save_error = None;
+            s.markdown.clear_changes();
+        })
+        .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| crate::markdown::on_key(s, ev, tx))
+        .placeholder(if s.markdown.plain_text { "Empty file" } else { "Start writing Markdown…" });
+    let change_highlights: Vec<TextHighlight> = s
+        .markdown
+        .changed_ranges
+        .iter()
+        .map(|range| TextHighlight::new(range.clone(), t.accent_soft).radius(3.0))
+        .collect();
+    editor = editor.text_highlights(change_highlights);
+    editor = if s.markdown.plain_text { editor.language_opt(None) } else { editor.language("markdown") };
+
+    let editor_el = editor.build(&k).key("markdown-editor");
+    let title = if s.markdown.plain_text { "PLAIN TEXT" } else { "MARKDOWN · SOURCE" };
+
+    let card = page_card(t)
+        .h(card_h)
+        .px(24.0)
+        .pt(18.0)
+        .pb(18.0)
         .child(
             row()
                 .w_full()
                 .justify_between()
                 .items_center()
-                .mb(14.0)
-                .child(text("SOURCE").font(typography::MICRO).color(t.muted))
-                .child(text("Editing · stub").font(typography::SMALL).color(t.accent)),
+                .mb(10.0)
+                .child(text_el(title).font(typography::MICRO).color(t.muted))
+                .children(s.markdown.save_error.as_ref().map(|err| {
+                    text_el(err.as_str()).font(typography::SMALL).color(t.accent).truncate()
+                }))
+                .children((s.markdown.save_error.is_none()).then(|| {
+                    text_el("Editing").font(typography::SMALL).color(t.accent)
+                })),
         )
-        .child(lines)
-        .child(
-            text("Markdown edit stub · Part 4 swaps in rune-kit's code editor with syntax highlighting")
-                .w_full()
-                .wrap()
-                .font(typography::SMALL)
-                .color(t.muted)
-                .mt(18.0),
-        )
-}
+        .child(editor_el);
 
-fn plain_text_page(s: &AppState, t: Tokens) -> El {
-    let Some(doc) = &s.document else { return col() };
-    let content = std::fs::read_to_string(doc.path()).unwrap_or_default();
-    let shown = if content.is_empty() {
-        format!("No readable text in {} yet.", doc.title())
-    } else {
-        content
-    };
-    page_shell(t)
-        .child(text("PLAIN TEXT").font(typography::MICRO).color(t.muted).mb(10.0))
-        .child(
-            text(shown)
-                .key("plain-text-body")
-                .w_full()
-                .wrap()
-                .font(typography::MONO_BODY)
-                .color(t.fg),
-        )
+    row()
+        .key("markdown-edit-root")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .items_center()
+        .child(card)
 }
 
 /// Read / Edit segmented buttons in the toolbar for Markdown documents.
 pub fn toolbar(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let t = tokens(s.theme.is_dark());
-    if matches!(s.document, Some(crate::shared::OpenDocument::PlainText(_)) | None) {
+    if matches!(s.document, Some(OpenDocument::PlainText(_)) | None) {
         return row();
     }
     row()
@@ -243,23 +717,403 @@ pub fn toolbar(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .gap(2.0)
         .items_center()
         .child(
-            crate::shared::ui::tool_button(
-                "md-read",
-                &icons::EYE,
-                "Read",
-                s.markdown.mode == MarkdownMode::Read,
-                t,
-            )
-            .on_press(|s: &mut AppState| s.markdown.mode = MarkdownMode::Read),
+            crate::shared::ui::tool_button("md-read", &icons::EYE, "Read", s.markdown.mode == MarkdownMode::Read, t)
+                .on_press(|s: &mut AppState, tx: &mut Tx| switch_mode(s, MarkdownMode::Read, tx)),
         )
         .child(
-            crate::shared::ui::tool_button(
-                "md-edit",
-                &icons::CODE,
-                "Edit",
-                s.markdown.mode == MarkdownMode::Edit,
-                t,
-            )
-            .on_press(|s: &mut AppState| s.markdown.mode = MarkdownMode::Edit),
+            crate::shared::ui::tool_button("md-edit", &icons::CODE, "Edit", s.markdown.mode == MarkdownMode::Edit, t)
+                .on_press(|s: &mut AppState, tx: &mut Tx| switch_mode(s, MarkdownMode::Edit, tx)),
         )
+}
+
+/// Unsaved-changes dot shown beside the document title.
+pub fn title_dot(s: &AppState, t: Tokens) -> Option<El> {
+    if !is_text_document(s) || !s.markdown.is_dirty() {
+        return None;
+    }
+    Some(
+        el()
+            .key("unsaved-dot")
+            .role("status")
+            .label("Unsaved changes")
+            .size(6.0, 6.0)
+            .radius(3.0)
+            .fill(t.accent)
+            .ml(5.0)
+            .mr(2.0),
+    )
+}
+
+/// Clickable heading outline for the sidebar layout.
+pub fn outline(s: &AppState, _cx: &mut Cx<AppState>) -> El {
+    let t = tokens(s.theme.is_dark());
+    let headings = parse::headings(&s.markdown.content);
+    let mut out = col().key("markdown-outline").w_full().gap(1.0);
+    if headings.is_empty() {
+        return out.child(text_el("No headings").font(typography::SMALL).color(t.muted).px(8.0).py(4.0));
+    }
+    for (index, heading) in headings.into_iter().enumerate() {
+        let key = heading.key(index);
+        let indent = 8.0 + (heading.level.saturating_sub(1) as f32) * 10.0;
+        let label = heading.title.clone();
+        out = out.child(
+            row()
+                .key(format!("outline-{index}"))
+                .role("button")
+                .label(format!("Jump to {label}"))
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .w_full()
+                .pl(indent)
+                .pr(8.0)
+                .py(4.0)
+                .radius(6.0)
+                .items_center()
+                .hover(t.hover)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    if s.markdown.mode == MarkdownMode::Edit {
+                        s.markdown.mode = MarkdownMode::Read;
+                    }
+                    tx.scroll_key_to(key.clone(), 10.0);
+                })
+                .child(
+                    text_el(label)
+                        .font(TextStyle::new(12.0, 450.0))
+                        .color(if heading.level == 1 { t.fg } else { t.muted })
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                ),
+        );
+    }
+    out
+}
+
+fn rich_scene(s: &mut AppState, theme: ThemeMode, mode: MarkdownMode) {
+    s.layout = Layout::Sidebar;
+    s.theme = theme;
+    s.shell.settings_open = false;
+    s.shell.agent_open = false;
+    s.shell.notice = None;
+    s.forms.signed = false;
+    if let Some(doc) = OpenDocument::from_path(&crate::shared::fixture("rich-markdown.md")) {
+        crate::shell::present_document(s, doc, false);
+    }
+    s.markdown.mode = mode;
+}
+
+pub fn scene_rich_read_light(s: &mut AppState) {
+    rich_scene(s, ThemeMode::Light, MarkdownMode::Read);
+}
+pub fn scene_rich_read_dark(s: &mut AppState) {
+    rich_scene(s, ThemeMode::Dark, MarkdownMode::Read);
+}
+pub fn scene_rich_edit_light(s: &mut AppState) {
+    rich_scene(s, ThemeMode::Light, MarkdownMode::Edit);
+}
+pub fn scene_rich_edit_dark(s: &mut AppState) {
+    rich_scene(s, ThemeMode::Dark, MarkdownMode::Edit);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shared::fixture;
+    use rune::Key;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TEST_FILE: AtomicUsize = AtomicUsize::new(0);
+
+    fn test_path(ext: &str) -> PathBuf {
+        let n = TEST_FILE.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("folio-md-test-{}-{n}.{ext}", std::process::id()))
+    }
+
+    fn state_with_markdown(source: &str) -> AppState {
+        let mut state = AppState::default();
+        state.document = None;
+        let path = test_path("md");
+        std::fs::write(&path, source).unwrap();
+        let doc = OpenDocument::from_path(&path).unwrap();
+        crate::shell::present_document(&mut state, doc, false);
+        state
+    }
+
+    #[test]
+    fn text_contract_returns_markdown_source_and_none_for_pdf() {
+        let mut state = AppState::default();
+        assert_eq!(text(&state), None);
+        let md = fixture("Meeting notes.md");
+        let doc = OpenDocument::from_path(&md).unwrap();
+        crate::shell::present_document(&mut state, doc, false);
+        assert!(text(&state).unwrap().contains("# Meeting notes"));
+    }
+
+    #[test]
+    fn replace_text_records_one_undo_step_and_highlights_changes() {
+        let mut state = state_with_markdown("# Doc\n\nOriginal paragraph.\n");
+        replace_text(&mut state, "# Doc\n\nUpdated paragraph.\n".to_owned());
+        assert_eq!(state.markdown.content, "# Doc\n\nUpdated paragraph.\n");
+        assert!(state.markdown.is_dirty());
+        assert!(!state.markdown.changed_ranges.is_empty());
+        assert_eq!(state.markdown.edit.history_len().0, 1);
+        undo(&mut state);
+        assert_eq!(state.markdown.content, "# Doc\n\nOriginal paragraph.\n");
+        assert!(!state.markdown.is_dirty());
+    }
+
+    #[test]
+    fn task_toggle_writes_back_to_the_file() {
+        let mut state = state_with_markdown("- [ ] One\n- [x] Two\n");
+        let marker = state.markdown.content.find("[x]").unwrap();
+        toggle_task(&mut state, marker, false);
+        assert!(state.markdown.content.contains("- [ ] Two"));
+        let path = state.markdown.path.clone().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "- [ ] One\n- [ ] Two\n");
+        assert!(!state.markdown.is_dirty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn save_writes_and_clears_dirty_state() {
+        let mut state = state_with_markdown("Before\n");
+        replace_text(&mut state, "After\n".to_owned());
+        assert!(state.markdown.is_dirty());
+        assert!(save(&mut state));
+        assert!(!state.markdown.is_dirty());
+        let path = state.markdown.path.clone().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "After\n");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn external_change_reloads_only_when_clean() {
+        let mut state = state_with_markdown("Initial\n");
+        let path = state.markdown.path.clone().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&path, "Changed on disk\n").unwrap();
+        let mut tx = Tx::default();
+        assert!(poll(&mut state, 1.0, &mut tx));
+        assert_eq!(state.markdown.content, "Changed on disk\n");
+
+        replace_text(&mut state, "Local edit\n".to_owned());
+        let before = disk_stamp(&path);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&path, "External while dirty\n").unwrap();
+        let _ = poll(&mut state, 2.0, &mut tx);
+        assert_eq!(state.markdown.content, "Local edit\n");
+        assert_ne!(before, disk_stamp(&path));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn read_edit_toggle_and_plain_text_opens_in_editor() {
+        let mut state = state_with_markdown("# Heading\n\nText\n");
+        assert_eq!(state.markdown.mode, MarkdownMode::Read);
+        let mut tx = Tx::default();
+        toggle_mode(&mut state, &mut tx);
+        assert_eq!(state.markdown.mode, MarkdownMode::Edit);
+        toggle_mode(&mut state, &mut tx);
+        assert_eq!(state.markdown.mode, MarkdownMode::Read);
+
+        let txt = test_path("txt");
+        std::fs::write(&txt, "hello plain text").unwrap();
+        let doc = OpenDocument::from_path(&txt).unwrap();
+        crate::shell::present_document(&mut state, doc, false);
+        assert_eq!(state.markdown.mode, MarkdownMode::Edit);
+        assert_eq!(text(&state).as_deref(), Some("hello plain text"));
+        let _ = std::fs::remove_file(txt);
+    }
+
+    fn runtime_for_unframed(state: AppState) -> rune::Runtime<AppState> {
+        let spec = rune::AppSpec::<AppState> {
+            on_key: Some(crate::shell::on_key),
+            poll: Some(crate::shell::poll),
+            setup: Some(crate::markdown::setup),
+            ..rune::AppSpec::new("Folio", (1080.0, 720.0), || AppState::default(), crate::shell::view)
+        };
+        rune::App::new(spec)
+            .on_key_capture(crate::markdown::on_key_capture)
+            .with_state(state)
+            .headless_runtime((1080.0, 720.0), rune::Env::new(false, 2.0))
+    }
+
+    fn runtime_for(state: AppState) -> rune::Runtime<AppState> {
+        let mut rt = runtime_for_unframed(state);
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn clicking_a_task_writes_the_checked_state_back_to_disk() {
+        let mut state = state_with_markdown("- [ ] One\n- [x] Two\n");
+        state.layout = Layout::Sidebar;
+        state.shell.agent_open = false;
+        let path = state.markdown.path.clone().unwrap();
+        let mut rt = runtime_for(state);
+        let checkbox = rt.elements().into_iter().find(|e| e.role == "checkbox").expect("task checkbox");
+        rt.click(&checkbox.path);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "- [x] One\n- [x] Two\n");
+        assert!(!rt.state.markdown.is_dirty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn clicking_a_link_opens_it_with_the_browser() {
+        let state = state_with_markdown("Visit [Rune](https://example.com/rune).\n");
+        let mut rt = runtime_for(state);
+        rt.click("https://example.com/rune");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.take_url_requests(), ["https://example.com/rune"]);
+    }
+
+    #[test]
+    fn cmd_e_keeps_the_heading_position_across_read_and_edit() {
+        let mut source = String::new();
+        for section in 0..5 {
+            source.push_str(&format!("# Section {section}\n\n"));
+            for p in 0..10 {
+                source.push_str(&format!("Paragraph {p} in section {section} with enough text to take a line.\n\n"));
+            }
+        }
+        let mut state = state_with_markdown(&source);
+        state.layout = Layout::Sidebar;
+        state.shell.agent_open = false;
+        let path = state.markdown.path.clone().unwrap();
+        let headings = parse::headings(&source);
+        let mut rt = runtime_for(state);
+        rt.update(|_, tx| tx.scroll_key_to("md-heading-2", 10.0));
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.scroll_offset_f64("markdown-scroll").unwrap().1 > 0.0);
+
+        rt.key(KeyEvent { key: Key::Command('e'), mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.markdown.mode, MarkdownMode::Edit);
+        let anchor = rt.state.markdown.edit_layout.read_anchor().expect("editor anchor");
+        let target = headings[2].line;
+        assert!(
+            anchor.line <= target + 2 && anchor.line + 3 >= target,
+            "edit view should open near heading line {target}, got {}",
+            anchor.line
+        );
+
+        rt.key(KeyEvent { key: Key::Command('e'), mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.markdown.mode, MarkdownMode::Read);
+        let heading = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("md-heading-2"))
+            .expect("heading element");
+        assert!(heading.rect[1] < 180.0, "heading should be near the top, y={}", heading.rect[1]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn cmd_s_saves_and_clears_the_title_dot() {
+        let mut state = state_with_markdown("Before\n");
+        state.layout = Layout::Sidebar;
+        state.shell.agent_open = false;
+        let path = state.markdown.path.clone().unwrap();
+        replace_text(&mut state, "After\n".to_owned());
+        assert!(title_dot(&state, tokens(false)).is_some());
+        let mut rt = runtime_for(state);
+        assert!(rt.find("unsaved-dot").is_some());
+        rt.key(KeyEvent { key: Key::Command('s'), mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "After\n");
+        assert!(title_dot(&rt.state, tokens(false)).is_none());
+        assert!(rt.find("unsaved-dot").is_none());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn changed_highlight_expires_after_a_moment() {
+        let mut state = state_with_markdown("One\n");
+        replace_text(&mut state, "Two\n".to_owned());
+        let mut rt = runtime_for(state);
+        assert!(rt.find("markdown-page").is_some(), "highlighted read view renders");
+        let mut tx = Tx::default();
+        poll(&mut rt.state, 0.0, &mut tx);
+        assert!(!rt.state.markdown.changed_ranges.is_empty());
+        poll(&mut rt.state, 1.0, &mut tx);
+        assert!(!rt.state.markdown.changed_ranges.is_empty());
+        poll(&mut rt.state, 2.0, &mut tx);
+        assert!(rt.state.markdown.changed_ranges.is_empty());
+    }
+
+    #[test]
+    fn five_thousand_line_markdown_opens_and_scrolls_quickly() {
+        use std::time::Instant;
+        let mut source = String::new();
+        for section in 0..280 {
+            source.push_str(&format!(
+                "## Section {section}\n\nThis paragraph is line one of section {section}, with a little prose to shape.\nIt has a second line so the block is not tiny.\n\n- First item in section {section}\n- Second item in section {section}\n- [ ] Task for section {section}\n\n```rust\nfn section_{section}() -> usize {{ {section} }}\n```\n\n| Key | Value |\n| --- | --- |\n| section | {section} |\n| status | ready |\n\n"
+            ));
+        }
+        assert!(source.lines().count() >= 5_000, "fixture is {} lines", source.lines().count());
+        let mut state = state_with_markdown(&source);
+        state.layout = Layout::Sidebar;
+        state.shell.agent_open = false;
+        let path = state.markdown.path.clone().unwrap();
+
+        let mut rt = runtime_for_unframed(state);
+        let started = Instant::now();
+        rt.frame(0.0);
+        let first = started.elapsed();
+        let max_scroll = rt.scroll_max_f64("markdown-scroll").expect("read scroll").1;
+        assert!(max_scroll > 10_000.0, "long document should be scrollable, max={max_scroll}");
+        let mut worst = std::time::Duration::ZERO;
+        let mut total = std::time::Duration::ZERO;
+        for step in 1..=40 {
+            let y = max_scroll * step as f64 / 40.0;
+            let t = Instant::now();
+            rt.update(|_, tx| {
+                tx.instant();
+                tx.scroll_to_y("markdown-scroll", y as f32);
+            });
+            rt.frame(1.0 / 60.0);
+            let elapsed = t.elapsed();
+            worst = worst.max(elapsed);
+            total += elapsed;
+        }
+        assert!(
+            rt.elements().iter().any(|e| e.key.as_deref() == Some("md-heading-279")),
+            "scrolling to the end mounts the last section"
+        );
+        let edit_started = Instant::now();
+        rt.key(KeyEvent { key: Key::Command('e'), mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        let edit_switch = edit_started.elapsed();
+        assert_eq!(rt.state.markdown.mode, MarkdownMode::Edit);
+        eprintln!(
+            "5000-line check: open={:?} scroll_total={:?} worst_scroll={:?} edit_switch={:?}",
+            first, total, worst, edit_switch
+        );
+        assert!(first.as_millis() < 3_000, "first frame took {first:?}");
+        assert!(worst.as_millis() < 500, "worst scroll frame took {worst:?}");
+        assert!(edit_switch.as_millis() < 3_000, "edit switch took {edit_switch:?}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn fixture_image_file_decodes() {
+        use std::sync::Arc;
+        let path = fixture("rich-banner.png").canonicalize().unwrap();
+        let cache = ImageCache::new(Arc::new(|| {}));
+        let image = cache.file(&path, 540.0, 2.0);
+        let result = image.wait();
+        assert!(result.is_ok(), "image decode failed: {:?}", result);
+    }
+
+    #[test]
+    fn heading_outline_ignores_code_fences() {
+        let hs = parse::headings("# One\n\n```\n# Not\n```\n\n## Two\n");
+        assert_eq!(hs.iter().map(|h| h.title.as_str()).collect::<Vec<_>>(), ["One", "Two"]);
+    }
 }

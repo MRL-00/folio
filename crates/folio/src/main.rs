@@ -110,6 +110,10 @@ const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("settings-dark", settings_dark_scene),
     ("markdown-read", markdown_read_scene),
     ("markdown-edit", markdown_edit_scene),
+    ("markdown-rich-read-light", markdown::scene_rich_read_light),
+    ("markdown-rich-read-dark", markdown::scene_rich_read_dark),
+    ("markdown-rich-edit-light", markdown::scene_rich_edit_light),
+    ("markdown-rich-edit-dark", markdown::scene_rich_edit_dark),
     ("command-hint", command_hint_scene),
     ("empty", empty_scene),
 ];
@@ -121,9 +125,11 @@ fn main() {
         scenes: SCENES,
         on_key: Some(shell::on_key),
         poll: Some(shell::poll),
+        setup: Some(crate::markdown::setup),
         ..AppSpec::new("Folio", (1080.0, 720.0), shell::initial_state, shell::view)
     };
     App::new(spec)
+        .on_key_capture(crate::markdown::on_key_capture)
         .titlebar(Titlebar::new(40.0))
         .color_scheme(ColorScheme::Light)
         .on_open_files(shell::on_open_files)
@@ -141,11 +147,15 @@ mod tests {
             scenes: SCENES,
             on_key: Some(shell::on_key),
             poll: Some(shell::poll),
+            setup: Some(crate::markdown::setup),
             ..AppSpec::new("Folio", (1080.0, 720.0), shell::initial_state, shell::view)
         };
         let mut state = AppState::default();
         scene(&mut state);
-        let mut rt = App::new(spec).with_state(state).headless_runtime((1080.0, 720.0), Env::new(false, 2.0));
+        let mut rt = App::new(spec)
+            .on_key_capture(crate::markdown::on_key_capture)
+            .with_state(state)
+            .headless_runtime((1080.0, 720.0), Env::new(false, 2.0));
         rt.frame(0.0);
         rt
     }
