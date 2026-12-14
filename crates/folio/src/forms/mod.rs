@@ -156,6 +156,18 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         )
 }
 
+/// Part 2 calls this from the PDF page view to stack form fields and signatures over each page,
+/// with the page's top-left as origin and `scale` converting PDF points to view points.
+/// Part 3 replaces this stub with the real overlay.
+pub fn page_overlay(
+    _state: &AppState,
+    _page_index: usize,
+    _page_size_pt: (f32, f32),
+    _scale: f32,
+) -> Option<El> {
+    None
+}
+
 /// Text and Sign controls shown in the floating pill and sidebar toolbar for PDFs.
 pub fn toolbar(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let t = tokens(s.theme.is_dark());

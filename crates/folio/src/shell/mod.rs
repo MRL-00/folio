@@ -64,20 +64,21 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 s.shell.agent_open = false;
                 true
             } else {
-                false
+                crate::pdf::on_key(s, ev, tx)
             }
         }
-        _ => false,
+        _ => crate::pdf::on_key(s, ev, tx),
     }
 }
 
 /// Keep the native window chrome in step with Folio's theme, including scenes and persisted
 /// preferences that change `s.theme` without going through a Settings click.
-pub fn poll(s: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
-    if s.shell.applied_theme == Some(s.theme) {
-        return false;
+pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = crate::pdf::poll(s, now, tx);
+    if s.shell.applied_theme != Some(s.theme) {
+        s.shell.applied_theme = Some(s.theme);
+        tx.set_color_scheme(s.theme.color_scheme());
+        changed = true;
     }
-    s.shell.applied_theme = Some(s.theme);
-    tx.set_color_scheme(s.theme.color_scheme());
-    true
+    changed
 }

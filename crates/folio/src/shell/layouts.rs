@@ -137,7 +137,7 @@ fn sidebar(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
         .child(body)
 }
 
-fn sidebar_column(s: &AppState, _cx: &mut Cx<AppState>, t: Tokens) -> El {
+fn sidebar_column(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
     let mut side = col()
         .key("sidebar")
         .w(188.0)
@@ -191,7 +191,7 @@ fn sidebar_column(s: &AppState, _cx: &mut Cx<AppState>, t: Tokens) -> El {
     if is_pdf {
         side = side
             .child(section_heading("Pages", t))
-            .child(thumbnails(s, t));
+            .child(crate::pdf::thumbnails(s, cx));
     } else {
         side = side
             .child(section_heading("Outline", t))
@@ -202,32 +202,6 @@ fn sidebar_column(s: &AppState, _cx: &mut Cx<AppState>, t: Tokens) -> El {
 
 fn section_heading(label: &'static str, t: Tokens) -> El {
     text(label).font(typography::SMALL).color(t.muted).pt(10.0).pb(4.0).px(8.0)
-}
-
-fn thumbnails(s: &AppState, t: Tokens) -> El {
-    let count = s.pdf.page_count().unwrap_or(3).clamp(1, 3);
-    let mut thumbs = row().key("thumbs").gap(6.0).px(8.0).pt(4.0).pb(6.0);
-    for index in 0..count {
-        let selected = index + 1 == s.pdf.current_page;
-        thumbs = thumbs.child(
-            col()
-                .key(format!("thumb-{index}"))
-                .size(44.0, 58.0)
-                .px(6.0)
-                .pt(8.0)
-                .gap(3.0)
-                .radius(3.0)
-                .fill(t.page)
-                .border(
-                    if selected { 2.0 } else { 1.0 },
-                    if selected { t.accent } else { t.line },
-                )
-                .child(el().w_full().h(2.0).fill(t.line))
-                .child(el().w(24.0).h(2.0).fill(t.line))
-                .child(el().w_full().h(2.0).fill(t.line)),
-        );
-    }
-    thumbs
 }
 
 fn markdown_outline(s: &AppState, t: Tokens) -> Vec<El> {
