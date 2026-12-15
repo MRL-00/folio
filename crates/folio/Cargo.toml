@@ -12,7 +12,7 @@ hot = ["rune/hot"]
 tooling = ["rune/tooling"]
 
 [dependencies]
-rune = { workspace = true }
+rune = { workspace = true, features = ["native-file-dialog"] }
 rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
 pdfium-render = { workspace = true }
 lopdf = "0.36"
