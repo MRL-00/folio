@@ -1,4 +1,4 @@
-# Folio
+# <img src="assets/folio.svg" width="36" alt=""> Folio
 
 A lightweight, open source (MIT) macOS file viewer for PDFs and Markdown, written in Rust on
 [Rune](https://github.com/anomalyco/rune).
@@ -17,8 +17,8 @@ Codex on your existing subscription. Each part lives in its own module under
 - **PDF forms and signing**: fill real AcroForm fields, add free text, draw or type signatures
   saved for reuse, save in place (`⌘S`), Save As (`⇧⌘S`), and export flattened copies (`⇧⌘E`)
 - **Markdown** rich reading (headings, GFM tables, code, Mermaid diagrams, LaTeX maths, task
-  lists, relative images) with a syntax-highlighted source editor (`⌘E`), saving (`⌘S`) and
-  reload on external changes
+  lists, relative images) with a syntax-highlighted source editor (`⌘E`), live split preview
+  (`⇧⌘E`), saving (`⌘S`) and reload on external changes
 - **Agent panel** using `claude -p` or `codex exec` discovered on your login-shell PATH, with
   streamed replies, fixed-format JSON edits for forms and Markdown, and one-step Undo
 - Recents, native Open dialog (`⌘O`), drag and drop, Finder Open With (`App::on_open_files`)

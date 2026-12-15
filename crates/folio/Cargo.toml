@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "A lightweight macOS file viewer for PDFs and Markdown."
-repository = "https://ampcode.com/@matts-workspace/file-viewer"
+repository = "https://github.com/MRL-00/folio"
 
 [features]
 hot = ["rune/hot"]
