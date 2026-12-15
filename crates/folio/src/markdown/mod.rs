@@ -2,6 +2,7 @@
 //! tables, syntax-highlighted code, task lists and relative images; rune-kit's code editor
 //! for editing; save, external reload, outline, and the agent text/undo contract.
 
+mod find;
 mod parse;
 mod theme;
 
@@ -109,6 +110,7 @@ pub struct MarkdownState {
     plain_text: bool,
     edit: TextEdit,
     edit_layout: CodeLayoutHandle,
+    find: find::Find,
     math: math::Client,
     images: Option<Rc<ImageCache>>,
     disk: Option<DiskStamp>,
@@ -133,6 +135,7 @@ impl Default for MarkdownState {
             plain_text: false,
             edit: TextEdit::default(),
             edit_layout: CodeLayoutHandle::new(),
+            find: find::Find::default(),
             math: math::Client::default(),
             images: None,
             disk: None,
@@ -230,6 +233,7 @@ pub fn open_file(state: &mut MarkdownState, path: &Path) {
     edit.set_caret(0);
     state.edit = edit;
     state.edit_layout = CodeLayoutHandle::new();
+    state.find = find::Find::default();
     state.disk = disk_stamp(path);
     state.save_error = None;
     state.clear_changes();
@@ -297,6 +301,9 @@ pub fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
 
 /// Keyboard commands owned by Part 4 (⌘E Read/Edit, ⇧⌘E split preview, ⌘S save).
 pub fn on_key(state: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !state.shell.settings_open && is_text_document(state) && find::on_key(state, ev, tx) {
+        return true;
+    }
     if ev.is_command('e') {
         if !state.shell.settings_open && is_markdown_document(state) {
             if ev.mods.shift {
@@ -529,22 +536,26 @@ fn current_read_heading(state: &MarkdownState, headings: &[Heading]) -> Option<H
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = tokens(s.theme.is_dark());
-    let Some(doc) = &s.document else { return col() };
-    if doc.kind() == DocumentKind::PlainText || s.markdown.plain_text {
-        return edit_page(s, cx, t);
-    }
-    match s.markdown.mode {
-        MarkdownMode::Read => read_page(s, cx, t),
-        MarkdownMode::Edit => edit_page(s, cx, t),
+    let matches = find::matches(&s.markdown);
+    let page = match s.markdown.mode {
+        MarkdownMode::Read => read_page(s, cx, t, &matches),
+        MarkdownMode::Edit => edit_page(s, cx, t, &matches),
         MarkdownMode::Split => row()
             .key("markdown-split")
             .w_full()
             .h_full()
             .min_h(0.0)
-            .child(edit_page(s, cx, t).w(0.0).min_w(0.0).grow(1.0))
+            .child(edit_page(s, cx, t, &matches).w(0.0).min_w(0.0).grow(1.0))
             .child(el().w(1.0).h_full().fill(t.line))
-            .child(read_page(s, cx, t).w(0.0).min_w(0.0).grow(1.0)),
-    }
+            .child(read_page(s, cx, t, &matches).w(0.0).min_w(0.0).grow(1.0)),
+    };
+    col()
+        .key("markdown-view")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .children(s.markdown.find.open.then(|| find::bar(s, matches.len(), t)))
+        .child(page.h(0.0).grow(1.0))
 }
 
 fn available_width(s: &AppState, cx: &Cx<AppState>) -> f32 {
@@ -648,7 +659,7 @@ fn handle_link(state: &mut AppState, url: &str, tx: &mut Tx) {
     }
 }
 
-fn read_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
+fn read_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens, matches: &[find::Match]) -> El {
     let dark = s.theme.is_dark();
     let k = theme::kit(t, dark);
     let width = available_width(s, cx);
@@ -678,6 +689,13 @@ fn read_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
         headings.iter().enumerate().map(|(index, h)| (h.offset, h.key(index))).collect();
 
     let mut highlight_items: Vec<(Range<usize>, Highlight)> = Vec::new();
+    for (index, ranges) in matches.iter().enumerate() {
+        for (part, range) in ranges.iter().enumerate() {
+            let mark = Highlight::new().bg(s.markdown.find.color(index, t)).radius(3.0)
+                .key(format!("md-hit-{index}-{part}"));
+            highlight_items.push((range.clone(), mark));
+        }
+    }
     for range in &s.markdown.changed_ranges {
         highlight_items.push((
             range.clone(),
@@ -708,7 +726,7 @@ fn read_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
         .selectable(true)
         .wrap_anywhere(true)
         .scroll_wide(true)
-        .windowed(true)
+        .windowed(matches.is_empty())
         .missing_image(MissingImage::AltText)
         .block_keys(block_keys)
         .highlights(highlight_items)
@@ -747,11 +765,12 @@ fn read_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
         .child(content)
 }
 
-fn edit_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
+fn edit_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens, matches: &[find::Match]) -> El {
     let dark = s.theme.is_dark();
     let k = theme::kit(t, dark);
     let (_, win_h) = cx.window_size();
-    let card_h = (win_h - 40.0 - 8.0 - reserved_bottom(s)).max(320.0);
+    let find_h = if s.markdown.find.open { find::HEIGHT } else { 0.0 };
+    let card_h = (win_h - 40.0 - 8.0 - reserved_bottom(s) - find_h).max(180.0);
     let show_header = s.markdown.mode != MarkdownMode::Split || s.markdown.save_error.is_some();
     let editor_h = (card_h - if show_header { 76.0 } else { 36.0 }).max(180.0);
     let mono = TextStyle::new(12.0, 450.0).mono().lh(LINE_HEIGHT);
@@ -779,12 +798,17 @@ fn edit_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
         })
         .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| crate::markdown::on_key(s, ev, tx))
         .placeholder(if s.markdown.plain_text { "Empty file" } else { "Start writing Markdown…" });
-    let change_highlights: Vec<TextHighlight> = s
+    let mut change_highlights: Vec<TextHighlight> = s
         .markdown
         .changed_ranges
         .iter()
         .map(|range| TextHighlight::new(range.clone(), t.accent_soft).radius(3.0))
         .collect();
+    for (index, ranges) in matches.iter().enumerate() {
+        for range in ranges {
+            change_highlights.push(TextHighlight::new(range.clone(), s.markdown.find.color(index, t)).radius(3.0));
+        }
+    }
     editor = editor.text_highlights(change_highlights);
     editor = if s.markdown.plain_text { editor.language_opt(None) } else { editor.language("markdown") };
 
@@ -1117,6 +1141,32 @@ mod tests {
         let mut rt = runtime_for_unframed(state);
         rt.frame(0.0);
         rt
+    }
+
+    #[test]
+    fn toolbar_find_navigates_rendered_text_and_closes_without_editing() {
+        let source = format!("# Café **menu**\n\n{}CAFÉ MENU\n", "Paragraph\n\n".repeat(80));
+        let mut state = state_with_markdown(&source);
+        let path = state.markdown.path.clone().unwrap();
+        state.layout = Layout::Floating;
+        state.shell.agent_open = false;
+        let mut rt = runtime_for(state);
+        rt.click("top-search");
+        rt.frame(0.016);
+        assert!(rt.find("md-find").is_some());
+        rt.key(KeyEvent { key: Key::Text("cafe menu".into()), mods: rune::Mods::default() });
+        rt.frame(0.016);
+        assert_eq!(find::matches(&rt.state.markdown).len(), 2);
+        rt.key(KeyEvent { key: Key::Command('g'), mods: rune::Mods::default() });
+        for _ in 0..3 {
+            rt.frame(0.016);
+        }
+        assert!(rt.scroll_offset_f64("markdown-scroll").unwrap().1 > 500.0);
+        rt.key(KeyEvent { key: Key::Escape, mods: rune::Mods::default() });
+        rt.frame(0.016);
+        assert!(rt.find("md-find").is_none());
+        assert_eq!(rt.state.markdown.content, source);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

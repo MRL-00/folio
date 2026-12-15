@@ -3,10 +3,12 @@
 A lightweight, open source (MIT) macOS file viewer for PDFs and Markdown, written in Rust on
 [Rune](https://github.com/anomalyco/rune).
 
-The integrated app has a complete shell with three layouts, a PDFium-backed PDF viewer, form
-filling and signing, a rich Markdown read/edit view, and an agent panel that runs Claude Code or
-Codex on your existing subscription. Each part lives in its own module under
-`crates/folio/src/`.
+**[Download Folio for Apple silicon](https://github.com/MRL-00/folio/releases/download/v0.1.0/Folio-0.1.0-macOS-arm64.zip)**
+or [build it yourself](#build-and-run).
+
+The free download is signed and notarised for macOS 13 or later. Unzip it and drag Folio
+into Applications. To make it your default, select a PDF or Markdown file in Finder, press
+`⌘I`, choose Folio under **Open with**, then click **Change All**. Repeat for each file type.
 
 ## Features
 
@@ -24,7 +26,7 @@ Codex on your existing subscription. Each part lives in its own module under
 - Recents, native Open dialog (`⌘O`), drag and drop, Finder Open With (`App::on_open_files`)
 - Native macOS app bundle via `rune bundle`, with PDF, Markdown and plain text document types
 
-## Requirements
+## Build requirements
 
 - macOS 13 or later (the UI is checked on a real Mac)
 - Rust 1.99.1, installed automatically by `rust-toolchain.toml`
@@ -55,7 +57,8 @@ switch to the **sidebar** or **command bar** layout, and to switch between **lig
 - `⌘,` opens Settings
 - `⌘O` opens the native Open dialog
 - `⌘W` closes the document
-- `⌘F` / `⌘G` search the PDF; `⌘+` / `⌘-` / `⌘0` / `⌘9` zoom / fit width
+- `⌘F` finds text in PDFs, Markdown and plain text. `⌘G` moves to the next match, `⇧⌘G` to the previous one.
+- `⌘+` / `⌘-` / `⌘0` / `⌘9` zoom / fit width in PDFs
 - `⌘E` toggles Markdown Read/Edit; `⌘S` saves; `⇧⌘S` PDF Save As; `⇧⌘E` export flattened PDF
 - `Esc` closes Settings, the command palette, or a forms transient state
 - Drag a PDF, `.md`, `.markdown`, `.txt` or `.text` file onto the window to open it

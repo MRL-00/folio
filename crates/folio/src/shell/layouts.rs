@@ -71,7 +71,7 @@ fn chrome_group(s: &AppState, t: Tokens) -> El {
                             key: rune::Key::Command('f'),
                             mods: rune::Mods { cmd: true, logo: true, ..rune::Mods::default() },
                         };
-                        crate::pdf::on_key(s, &find, tx);
+                        super::on_key(s, &find, tx);
                     },
                 ),
             );
