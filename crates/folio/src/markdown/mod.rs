@@ -35,6 +35,7 @@ pub enum MarkdownMode {
     #[default]
     Read,
     Edit,
+    Split,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -294,11 +295,16 @@ pub fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
     changed
 }
 
-/// Keyboard commands owned by Part 4 (⌘E Read/Edit, ⌘S save).
+/// Keyboard commands owned by Part 4 (⌘E Read/Edit, ⇧⌘E split preview, ⌘S save).
 pub fn on_key(state: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.is_command('e') && !ev.mods.shift {
+    if ev.is_command('e') {
         if !state.shell.settings_open && is_markdown_document(state) {
-            toggle_mode(state, tx);
+            if ev.mods.shift {
+                let split = state.markdown.mode == MarkdownMode::Split;
+                switch_mode(state, if split { MarkdownMode::Edit } else { MarkdownMode::Split }, tx);
+            } else {
+                toggle_mode(state, tx);
+            }
             return true;
         }
         return false;
@@ -415,10 +421,11 @@ fn toggle_task(state: &mut AppState, marker_offset: usize, checked: bool) {
         return;
     }
     new_text.replace_range(pos..pos + 1, if checked { "x" } else { " " });
+    let was_dirty = state.markdown.is_dirty();
     if !set_programmatic_text(state, new_text, false) {
         return;
     }
-    if state.markdown.path.is_some() {
+    if !was_dirty && state.markdown.path.is_some() {
         save(state);
     }
 }
@@ -427,21 +434,21 @@ fn switch_mode(state: &mut AppState, target: MarkdownMode, tx: &mut Tx) {
     if !is_markdown_document(state) || state.markdown.mode == target {
         return;
     }
+    let previous = state.markdown.mode;
+    state.markdown.mode = target;
     let headings = parse::headings(&state.markdown.content);
-    match (state.markdown.mode, target) {
-        (MarkdownMode::Read, MarkdownMode::Edit) => {
+    match previous {
+        MarkdownMode::Read => {
             let heading = current_read_heading(&state.markdown, &headings);
             let line = heading.as_ref().map(|h| h.line).unwrap_or(0);
             let offset = heading.as_ref().map(|h| h.offset).unwrap_or(0);
-            state.markdown.mode = MarkdownMode::Edit;
             if offset <= state.markdown.edit.text.len() && state.markdown.edit.text.is_char_boundary(offset) {
                 state.markdown.edit.set_caret(offset);
             }
             let y = line as f32 * LINE_HEIGHT + 12.0;
             tx.scroll_to_y("markdown-editor/scroll-scroll-area/scroll", y);
-            tx.focus_in("markdown-editor", "input", true);
         }
-        (MarkdownMode::Edit, MarkdownMode::Read) => {
+        MarkdownMode::Edit => {
             let top_line = state
                 .markdown
                 .edit_layout
@@ -454,14 +461,16 @@ fn switch_mode(state: &mut AppState, target: MarkdownMode, tx: &mut Tx) {
                 .rev()
                 .find(|(_, h)| h.line <= top_line)
                 .map(|(i, _)| i);
-            state.markdown.mode = MarkdownMode::Read;
             if let Some(index) = heading_index.or_else(|| (!headings.is_empty()).then_some(0)) {
                 tx.scroll_key_to(headings[index].key(index), 10.0);
             } else {
                 tx.scroll_to_y("markdown-scroll", top_line as f32 * 22.0);
             }
         }
-        _ => {}
+        MarkdownMode::Split => {}
+    }
+    if target != MarkdownMode::Read {
+        tx.focus_in("markdown-editor", "input", true);
     }
 }
 
@@ -527,24 +536,30 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     match s.markdown.mode {
         MarkdownMode::Read => read_page(s, cx, t),
         MarkdownMode::Edit => edit_page(s, cx, t),
+        MarkdownMode::Split => row()
+            .key("markdown-split")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(edit_page(s, cx, t).w(0.0).min_w(0.0).grow(1.0))
+            .child(el().w(1.0).h_full().fill(t.line))
+            .child(read_page(s, cx, t).w(0.0).min_w(0.0).grow(1.0)),
     }
 }
 
 fn available_width(s: &AppState, cx: &Cx<AppState>) -> f32 {
     let (win_w, _) = cx.window_size();
-    let mut avail = win_w;
-    match s.layout {
-        Layout::Floating => {
-            avail -= 20.0 + if s.shell.agent_open { 300.0 } else { 20.0 };
-        }
-        Layout::Sidebar => {
-            avail -= 188.0 + 40.0 + if s.shell.agent_open { 280.0 } else { 0.0 };
-        }
-        Layout::CommandBar => {
-            avail -= 40.0;
-        }
+    let mut avail = win_w - match s.layout {
+        Layout::Floating if s.shell.agent_open => 368.0,
+        Layout::Floating => 0.0,
+        Layout::Sidebar => 188.0 + 20.0 + if s.shell.agent_open { 280.0 } else { 0.0 },
+        Layout::CommandBar if s.shell.agent_open && crate::agent::has_conversation(s) => 300.0,
+        Layout::CommandBar => 20.0,
+    };
+    if s.markdown.mode == MarkdownMode::Split {
+        avail = (avail - 1.0) / 2.0;
     }
-    avail.clamp(280.0, CONTENT_WIDTH)
+    (avail - 20.0).clamp(0.0, CONTENT_WIDTH)
 }
 
 fn reserved_bottom(s: &AppState) -> f32 {
@@ -555,7 +570,7 @@ fn page_card() -> El {
     col()
         .key("markdown-page")
         .w_full()
-        .max_w(CONTENT_WIDTH)
+        .min_w(0.0)
         .gap(0.0)
 }
 
@@ -637,7 +652,8 @@ fn read_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
     let dark = s.theme.is_dark();
     let k = theme::kit(t, dark);
     let width = available_width(s, cx);
-    let text_width = (width - 80.0).max(220.0);
+    let padding = if s.markdown.mode == MarkdownMode::Split { 16.0 } else { 40.0 };
+    let text_width = (width - 2.0 * padding).max(100.0);
     let style = theme::markdown_style(t, dark, text_width);
     let headings = parse::headings(&s.markdown.content);
     let (_, win_h) = cx.window_size();
@@ -711,8 +727,9 @@ fn read_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
         .pb(bottom_pad)
         .child(
             page_card()
+                .max_w(CONTENT_WIDTH)
                 .min_h(card_min_h)
-                .px(40.0)
+                .px(padding)
                 .pt(22.0)
                 .pb(40.0)
                 .child(md),
@@ -735,7 +752,8 @@ fn edit_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
     let k = theme::kit(t, dark);
     let (_, win_h) = cx.window_size();
     let card_h = (win_h - 40.0 - 8.0 - reserved_bottom(s)).max(320.0);
-    let editor_h = (card_h - 76.0).max(180.0);
+    let show_header = s.markdown.mode != MarkdownMode::Split || s.markdown.save_error.is_some();
+    let editor_h = (card_h - if show_header { 76.0 } else { 36.0 }).max(180.0);
     let mono = TextStyle::new(12.0, 450.0).mono().lh(LINE_HEIGHT);
 
     let mut editor = CodeEditor::new(&s.markdown.edit)
@@ -774,11 +792,13 @@ fn edit_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
     let title = if s.markdown.plain_text { "PLAIN TEXT" } else { "MARKDOWN · SOURCE" };
 
     let card = page_card()
+        .key("markdown-source-page")
+        .max_w(1040.0)
         .h(card_h)
         .px(24.0)
-        .pt(18.0)
+        .pt(if show_header { 18.0 } else { 0.0 })
         .pb(18.0)
-        .child(
+        .children(show_header.then(|| {
             row()
                 .w_full()
                 .justify_between()
@@ -790,8 +810,8 @@ fn edit_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
                 }))
                 .children((s.markdown.save_error.is_none()).then(|| {
                     text_el("Editing").font(typography::SMALL).color(t.accent)
-                })),
-        )
+                }))
+        }))
         .child(editor_el);
 
     row()
@@ -799,11 +819,17 @@ fn edit_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
+        .justify_center()
         .items_center()
         .child(card)
 }
 
-/// Read / Edit segmented buttons in the toolbar for Markdown documents.
+static SPLIT: rune::Icon = rune::Icon {
+    name: "folio-split",
+    view: 20.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M10 4v12"/></g>"#,
+};
+
 pub fn toolbar(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let t = tokens(s.theme.is_dark());
     if matches!(s.document, Some(OpenDocument::PlainText(_)) | None) {
@@ -820,6 +846,10 @@ pub fn toolbar(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .child(
             crate::shared::ui::tool_button("md-edit", &icons::CODE, "Edit", s.markdown.mode == MarkdownMode::Edit, t)
                 .on_press(|s: &mut AppState, tx: &mut Tx| switch_mode(s, MarkdownMode::Edit, tx)),
+        )
+        .child(
+            crate::shared::ui::tool_button("md-split", &SPLIT, "Split", s.markdown.mode == MarkdownMode::Split, t)
+                .on_press(|s: &mut AppState, tx: &mut Tx| switch_mode(s, MarkdownMode::Split, tx)),
         )
 }
 
@@ -1087,6 +1117,47 @@ mod tests {
         let mut rt = runtime_for_unframed(state);
         rt.frame(0.0);
         rt
+    }
+
+    #[test]
+    fn source_editor_is_centred_in_the_document_area() {
+        let mut state = state_with_markdown("# Heading\n");
+        let path = state.markdown.path.clone().unwrap();
+        state.layout = Layout::Floating;
+        state.shell.agent_open = false;
+        state.markdown.mode = MarkdownMode::Edit;
+        let rt = runtime_for(state);
+        let (editor_x, _) = rt.find("markdown-editor").unwrap();
+        let (canvas_x, _) = rt.find("markdown-edit-root").unwrap();
+        assert!((editor_x - canvas_x).abs() < 1.0, "{editor_x} vs {canvas_x}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn split_previews_unsaved_typing_and_keeps_task_changes_in_the_buffer() {
+        let mut state = state_with_markdown("- [ ] One\n");
+        state.layout = Layout::Floating;
+        state.shell.agent_open = false;
+        let path = state.markdown.path.clone().unwrap();
+        let mut rt = runtime_for(state);
+        rt.click("md-split");
+        rt.frame(1.0 / 60.0);
+        let (left, _) = rt.find("markdown-editor").unwrap();
+        let (right, _) = rt.find("markdown-scroll").unwrap();
+        assert!(left < 540.0 && right > 540.0);
+        assert!(rt.find("md-heading-0").is_none());
+        rt.key(KeyEvent { key: Key::Text("# Draft\n\n".into()), mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("md-heading-0").is_some());
+        let checkbox = rt.elements().into_iter().find(|e| e.role == "checkbox").unwrap();
+        rt.click(&checkbox.path);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.markdown.edit.text, "# Draft\n\n- [x] One\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "- [ ] One\n");
+        rt.key(KeyEvent { key: Key::Command('s'), mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Draft\n\n- [x] One\n");
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
