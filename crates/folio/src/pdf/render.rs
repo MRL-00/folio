@@ -202,11 +202,11 @@ fn extract_page_content(
 
 pub(super) fn scale_bucket(scale: f32) -> u32 {
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-    (scale * 100.0).round().clamp(5.0, 4000.0) as u32
+    (scale * 100_000.0).round().clamp(5000.0, 4_000_000.0) as u32
 }
 
 pub(super) fn render_scale(bucket: u32) -> f32 {
-    bucket as f32 / 100.0
+    bucket as f32 / 100_000.0
 }
 
 pub(super) fn page_pixel_size(page: &PageSize, scale: f32) -> (i32, i32) {

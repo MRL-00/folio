@@ -68,9 +68,8 @@ pub fn glass_capsule(key: impl Into<String>, pad: f32, t: Tokens) -> El {
         .gap(2.0)
         .items_center()
         .radius(99.0)
-        .system_material(rune::SystemMaterial::Glass)
         .backdrop_blur(24.0)
-        .fill(t.glass)
+        .fill(t.glass.alpha(0.97))
         .border(1.0, t.glass_border)
 }
 

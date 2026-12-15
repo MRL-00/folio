@@ -162,7 +162,7 @@ fn open_row(s: &AppState, t: Tokens) -> El {
                 .gap(2.0)
                 .child(text("Open a document").font(TextStyle::new(13.0, 500.0)).color(t.fg))
                 .child(
-                    text("Or drop a PDF, Markdown or text file anywhere on the window.")
+                    text("Or drop a PDF, Markdown, HTML, data or text file anywhere on the window.")
                         .w_full()
                         .wrap()
                         .font(TextStyle::new(11.5, 450.0).lh(16.0))

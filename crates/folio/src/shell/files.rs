@@ -17,10 +17,12 @@ use super::{APP_ID, Appearance};
 
 pub fn open_dialog_options() -> FileDialogOptions {
     FileDialogOptions { title: "Open a document".into(), ..FileDialogOptions::new() }
-        .filter("Documents", &["pdf", "md", "markdown", "txt", "text"])
+        .filter("Documents", &["pdf", "md", "markdown", "txt", "text", "html", "htm", "json", "csv", "yaml", "yml", "xml", "log"])
         .filter("PDF", &["pdf"])
         .filter("Markdown", &["md", "markdown"])
-        .filter("Plain text", &["txt", "text"])
+        .filter("HTML", &["html", "htm"])
+        .filter("Data", &["json", "csv", "yaml", "yml", "xml"])
+        .filter("Text and logs", &["txt", "text", "log"])
 }
 
 pub fn open_dialog(tx: &mut Tx) {
@@ -53,7 +55,7 @@ pub fn open_paths(s: &mut AppState, paths: &[PathBuf]) -> bool {
     }
     if let Some(first) = paths.first() {
         s.shell.notice = Some(format!(
-            "Folio can't open {} yet — try a PDF, Markdown or text file.",
+            "Folio doesn't support the file type of {}.",
             file_title(first)
         ));
     }
@@ -77,7 +79,10 @@ pub fn present_document(s: &mut AppState, document: OpenDocument, remember: bool
             crate::pdf::open_file(&mut s.pdf, &file.path);
         }
         OpenDocument::Markdown(file) | OpenDocument::PlainText(file) => {
-            crate::markdown::open_file(&mut s.markdown, &file.path);
+            if let Err(error) = crate::markdown::open_file(&mut s.markdown, &file.path) {
+                s.shell.notice = Some(format!("Couldn't open {}: {error}", file.title));
+                return;
+            }
         }
     }
     if remember {
@@ -140,7 +145,7 @@ pub fn open_recent_path(s: &mut AppState, path: &Path) {
     }
     if !open_path(s, path) {
         s.shell.notice = Some(format!(
-            "Folio can't open {} yet — try a PDF, Markdown or text file.",
+            "Folio doesn't support the file type of {}.",
             file_title(path)
         ));
     }

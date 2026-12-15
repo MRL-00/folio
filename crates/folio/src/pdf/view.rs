@@ -177,7 +177,7 @@ fn page_row(
     s: &AppState,
     page_index: usize,
     zoom: f32,
-    _scale: f32,
+    scale: f32,
     bucket: u32,
     t: Tokens,
 ) -> El {
@@ -198,12 +198,15 @@ fn page_row(
         .clip_rounded(3.0)
         .shadow(12.0, 36.0, t.page_shadow);
     if let Some(pixels) = pixels {
-        card = card.child(
-            el()
-                .key(format!("pdf-image-{page_index}"))
-                .size(display_w, display_h)
-                .pixels(&pixels),
-        );
+        let mut image = el()
+            .key(format!("pdf-image-{page_index}"))
+            .size(display_w, display_h)
+            .pixels(&pixels);
+        let native = ((display_w * scale).round() as u32, (display_h * scale).round() as u32);
+        if pixels.size() == native {
+            image = image.image_filter(rune::ImageFilter::Nearest);
+        }
+        card = card.child(image);
         if s.theme.is_dark() {
             // Warm the paper to the design's #e8e6e1 in dark mode to take the glare off.
             card = card.child(

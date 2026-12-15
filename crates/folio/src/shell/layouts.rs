@@ -121,7 +121,7 @@ fn floating_pill(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
                 .child(crate::shared::ui::bar_divider(t))
                 .child(crate::forms::tools(s));
         }
-        Some(OpenDocument::Markdown(_)) => {
+        Some(_) if s.markdown.has_tools() => {
             pill = pill
                 .child(crate::markdown::toolbar(s, cx))
                 .child(crate::shared::ui::bar_divider(t));
@@ -233,7 +233,7 @@ fn sidebar_column(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
         side = side
             .child(section_heading("Pages", t))
             .child(crate::pdf::thumbnails(s, cx));
-    } else {
+    } else if matches!(s.document, Some(OpenDocument::Markdown(_))) {
         side = side
             .child(section_heading("Outline", t))
             .child(crate::markdown::outline(s, cx));
@@ -442,7 +442,7 @@ fn welcome(s: &AppState, t: Tokens) -> El {
                 .color(t.fg),
         )
         .child(
-            text("PDF or Markdown. Or drop a file anywhere in this window.")
+            text("Drop a PDF, Markdown, HTML, data or text file here.")
                 .key("welcome-detail")
                 .mt(6.0)
                 .font(TextStyle::new(14.0, 400.0))

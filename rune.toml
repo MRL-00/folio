@@ -24,4 +24,12 @@ file_types = [
   "markdown:text/markdown:net.daringfireball.markdown:Editor",
   "txt:text/plain:public.plain-text:Viewer",
   "text:text/plain:public.plain-text:Viewer",
+  "html:text/html:public.html:Editor",
+  "htm:text/html:public.html:Editor",
+  "json:application/json:public.json:Editor",
+  "csv:text/csv:public.comma-separated-values-text:Editor",
+  "yaml:application/yaml:public.yaml:Editor",
+  "yml:application/yaml:public.yaml:Editor",
+  "xml:application/xml:public.xml:Editor",
+  "log:text/plain:com.apple.log:Editor",
 ]

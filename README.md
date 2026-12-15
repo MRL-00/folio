@@ -1,13 +1,13 @@
 # <img src="assets/folio.svg" width="36" alt=""> Folio
 
-A lightweight, open source (MIT) macOS file viewer for PDFs and Markdown, written in Rust on
+A lightweight, open source (MIT) macOS viewer for PDFs, Markdown, HTML, data and text files, written in Rust on
 [Rune](https://github.com/anomalyco/rune).
 
-**[Download Folio for Apple silicon](https://github.com/MRL-00/folio/releases/download/v0.1.0/Folio-0.1.0-macOS-arm64.zip)**
+**[Download Folio for Apple silicon](https://github.com/MRL-00/folio/releases/download/v0.2.0/Folio-0.2.0-macOS-arm64.zip)**
 or [build it yourself](#build-and-run).
 
 The free download is signed and notarised for macOS 13 or later. Unzip it and drag Folio
-into Applications. To make it your default, select a PDF or Markdown file in Finder, press
+into Applications. To make it your default, select a supported file in Finder, press
 `⌘I`, choose Folio under **Open with**, then click **Change All**. Repeat for each file type.
 
 ## Features
@@ -21,10 +21,13 @@ into Applications. To make it your default, select a PDF or Markdown file in Fin
 - **Markdown** rich reading (headings, GFM tables, code, Mermaid diagrams, LaTeX maths, task
   lists, relative images) with a syntax-highlighted source editor (`⌘E`), live split preview
   (`⇧⌘E`), saving (`⌘S`) and reload on external changes
+- **HTML** preview and split editing for standalone pages. Embedded scripts run in a sandbox.
+  The preview blocks remote resources and cannot load neighbouring files.
+- **CSV** table with pinned headers, row numbers and a split source view
+- **JSON** formatting and syntax highlighting for JSON, YAML, XML and logs
 - **Agent panel** using `claude -p` or `codex exec` discovered on your login-shell PATH, with
   streamed replies, fixed-format JSON edits for forms and Markdown, and one-step Undo
 - Recents, native Open dialog (`⌘O`), drag and drop, Finder Open With (`App::on_open_files`)
-- Native macOS app bundle via `rune bundle`, with PDF, Markdown and plain text document types
 
 ## Build requirements
 

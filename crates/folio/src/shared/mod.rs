@@ -143,17 +143,30 @@ pub enum OpenDocument {
 }
 
 impl OpenDocument {
-    /// Route a path by extension. Markdown accepts `.md` and `.markdown`; plain text accepts
-    /// `.txt` and `.text`. Returns `None` for files Folio does not handle yet.
-    pub fn from_path(path: &Path) -> Option<Self> {
-        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-        let file = DocumentFile::new(path);
-        match ext.as_str() {
-            "pdf" => Some(OpenDocument::Pdf(file)),
-            "md" | "markdown" => Some(OpenDocument::Markdown(file)),
-            "txt" | "text" => Some(OpenDocument::PlainText(file)),
+    pub fn text_language(path: &Path) -> Option<&'static str> {
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "md" | "markdown" => Some("markdown"),
+            "htm" | "html" => Some("html"),
+            "yaml" | "yml" => Some("yaml"),
+            "csv" => Some("csv"),
+            "json" => Some("json"),
+            "xml" => Some("xml"),
+            "log" => Some("log"),
+            "txt" | "text" => Some("text"),
             _ => None,
         }
+    }
+
+    /// Route Finder, Open and drop events through the same extension list.
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let file = DocumentFile::new(path);
+        if path.extension()?.eq_ignore_ascii_case("pdf") {
+            return Some(Self::Pdf(file));
+        }
+        Some(match Self::text_language(path)? {
+            "markdown" => Self::Markdown(file),
+            _ => Self::PlainText(file),
+        })
     }
 
     pub fn file(&self) -> &DocumentFile {

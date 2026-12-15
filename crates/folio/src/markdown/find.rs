@@ -27,7 +27,7 @@ pub(super) fn matches(md: &MarkdownState) -> Vec<Match> {
     }
     let query = &md.find.query.text;
     let fold = Fold::default();
-    if md.mode == MarkdownMode::Edit {
+    if md.mode == MarkdownMode::Edit || md.language != "markdown" {
         fold.find(&md.content, query).into_iter().map(|range| vec![range]).collect()
     } else {
         Markdown::find(&md.content, query, Case::Folded(fold))
@@ -42,7 +42,7 @@ fn navigate(md: &mut MarkdownState, step: isize, tx: &mut Tx) {
     }
     let index = (md.find.current as isize + step).rem_euclid(hits.len() as isize) as usize;
     md.find.current = index;
-    if md.mode != MarkdownMode::Edit {
+    if md.mode != MarkdownMode::Edit && md.language == "markdown" {
         tx.scroll_key_to(format!("md-hit-{index}-0"), 64.0);
     }
     if md.mode != MarkdownMode::Read
@@ -68,6 +68,9 @@ fn close(s: &mut AppState, tx: &mut Tx) {
 
 pub(super) fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('f') {
+        if s.markdown.mode == MarkdownMode::Read && s.markdown.language != "markdown" {
+            super::switch_mode(s, MarkdownMode::Split, tx);
+        }
         s.markdown.find.open = true;
         tx.focus("md-find", true);
     } else if !s.markdown.find.open {

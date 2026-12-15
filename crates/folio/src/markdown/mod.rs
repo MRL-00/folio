@@ -3,7 +3,11 @@
 //! for editing; save, external reload, outline, and the agent text/undo contract.
 
 mod find;
+#[cfg(target_os = "macos")]
+mod html;
 mod parse;
+mod source;
+mod table;
 mod theme;
 
 use std::cell::{Cell, RefCell};
@@ -107,7 +111,10 @@ pub struct MarkdownState {
     pub content: String,
     pub path: Option<PathBuf>,
     saved_text: String,
-    plain_text: bool,
+    language: &'static str,
+    table: RefCell<table::Table>,
+    #[cfg(target_os = "macos")]
+    html: Option<html::Preview>,
     edit: TextEdit,
     edit_layout: CodeLayoutHandle,
     find: find::Find,
@@ -132,7 +139,10 @@ impl Default for MarkdownState {
             content: String::new(),
             path: None,
             saved_text: String::new(),
-            plain_text: false,
+            language: "markdown",
+            table: RefCell::default(),
+            #[cfg(target_os = "macos")]
+            html: None,
             edit: TextEdit::default(),
             edit_layout: CodeLayoutHandle::new(),
             find: find::Find::default(),
@@ -153,6 +163,14 @@ impl Default for MarkdownState {
 }
 
 impl MarkdownState {
+    fn has_preview(&self) -> bool {
+        matches!(self.language, "markdown" | "html" | "csv")
+    }
+
+    pub fn has_tools(&self) -> bool {
+        self.has_preview() || self.language == "json"
+    }
+
     fn is_dirty(&self) -> bool {
         self.content != self.saved_text
     }
@@ -213,20 +231,16 @@ fn is_markdown_document(state: &AppState) -> bool {
     matches!(state.document.as_ref().map(|doc| doc.kind()), Some(DocumentKind::Markdown))
 }
 
-fn is_plain_extension(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
-        Some("txt" | "text")
-    )
-}
-
-/// Called by the shell when a Markdown or plain-text file is presented.
-pub fn open_file(state: &mut MarkdownState, path: &Path) {
-    let content = std::fs::read_to_string(path).unwrap_or_default();
-    let plain = is_plain_extension(path);
+pub fn open_file(state: &mut MarkdownState, path: &Path) -> std::io::Result<()> {
+    let content = std::fs::read_to_string(path)?;
+    state.language = OpenDocument::text_language(path).unwrap_or("text");
+    #[cfg(target_os = "macos")]
+    {
+        state.html = (state.language == "html").then(html::Preview::default);
+    }
+    state.table = RefCell::default();
     state.path = Some(path.to_path_buf());
-    state.plain_text = plain;
-    state.mode = if plain { MarkdownMode::Edit } else { MarkdownMode::Read };
+    state.mode = if state.has_preview() { MarkdownMode::Read } else { MarkdownMode::Edit };
     state.content = content.clone();
     state.saved_text = content.clone();
     let mut edit = TextEdit::new(content);
@@ -242,6 +256,7 @@ pub fn open_file(state: &mut MarkdownState, path: &Path) {
     state.image_handles.borrow_mut().clear();
     state.image_progress.set(0);
     state.refresh_watch();
+    Ok(())
 }
 
 /// Built at app startup: attaches background wakeups for math rendering and image decoding.
@@ -296,6 +311,13 @@ pub fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
             state.markdown.refresh_watch();
         }
     }
+    #[cfg(target_os = "macos")]
+    if !is_text_document(state) || state.markdown.mode == MarkdownMode::Edit {
+        state.markdown.html = None;
+    } else if state.markdown.language == "html" {
+        let preview = state.markdown.html.get_or_insert_with(html::Preview::default);
+        changed |= preview.update(&state.markdown.content, _tx);
+    }
     changed
 }
 
@@ -305,7 +327,7 @@ pub fn on_key(state: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.is_command('e') {
-        if !state.shell.settings_open && is_markdown_document(state) {
+        if !state.shell.settings_open && is_text_document(state) && state.markdown.has_preview() {
             if ev.mods.shift {
                 let split = state.markdown.mode == MarkdownMode::Split;
                 switch_mode(state, if split { MarkdownMode::Edit } else { MarkdownMode::Split }, tx);
@@ -438,11 +460,20 @@ fn toggle_task(state: &mut AppState, marker_offset: usize, checked: bool) {
 }
 
 fn switch_mode(state: &mut AppState, target: MarkdownMode, tx: &mut Tx) {
-    if !is_markdown_document(state) || state.markdown.mode == target {
+    if !is_text_document(state) || !state.markdown.has_preview() || state.markdown.mode == target {
         return;
     }
     let previous = state.markdown.mode;
     state.markdown.mode = target;
+    if !is_markdown_document(state) {
+        if target == MarkdownMode::Read {
+            state.markdown.find = find::Find::default();
+            tx.blur();
+        } else {
+            tx.focus_in("markdown-editor", "input", true);
+        }
+        return;
+    }
     let headings = parse::headings(&state.markdown.content);
     match previous {
         MarkdownMode::Read => {
@@ -660,6 +691,13 @@ fn handle_link(state: &mut AppState, url: &str, tx: &mut Tx) {
 }
 
 fn read_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens, matches: &[find::Match]) -> El {
+    if s.markdown.language == "csv" {
+        return table::view(s, cx, t);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(preview) = &s.markdown.html {
+        return preview.view(s, t);
+    }
     let dark = s.theme.is_dark();
     let k = theme::kit(t, dark);
     let width = available_width(s, cx);
@@ -797,7 +835,7 @@ fn edit_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens, matches: &[find::Ma
             s.markdown.refresh_watch();
         })
         .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| crate::markdown::on_key(s, ev, tx))
-        .placeholder(if s.markdown.plain_text { "Empty file" } else { "Start writing Markdown…" });
+        .placeholder(if s.markdown.language == "markdown" { "Start writing Markdown…" } else { "Empty file" });
     let mut change_highlights: Vec<TextHighlight> = s
         .markdown
         .changed_ranges
@@ -810,10 +848,13 @@ fn edit_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens, matches: &[find::Ma
         }
     }
     editor = editor.text_highlights(change_highlights);
-    editor = if s.markdown.plain_text { editor.language_opt(None) } else { editor.language("markdown") };
+    editor = source::syntax(editor, s.markdown.language);
 
     let editor_el = editor.build(&k).key("markdown-editor");
-    let title = if s.markdown.plain_text { "PLAIN TEXT" } else { "MARKDOWN · SOURCE" };
+    let title = match s.markdown.language {
+        "text" => "PLAIN TEXT".to_owned(),
+        lang => format!("{} · SOURCE", lang.to_ascii_uppercase()),
+    };
 
     let card = page_card()
         .key("markdown-source-page")
@@ -856,15 +897,24 @@ static SPLIT: rune::Icon = rune::Icon {
 
 pub fn toolbar(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let t = tokens(s.theme.is_dark());
-    if matches!(s.document, Some(OpenDocument::PlainText(_)) | None) {
+    if s.markdown.language == "json" {
+        return crate::shared::ui::tool_button("format-json", &icons::CODE, "Format JSON", false, t)
+            .on_press(source::format_json);
+    }
+    if !s.markdown.has_preview() || s.document.is_none() {
         return row();
     }
+    let label = match s.markdown.language {
+        "html" => "Preview",
+        "csv" => "Table",
+        _ => "Read",
+    };
     row()
         .key("markdown-toolbar")
         .gap(2.0)
         .items_center()
         .child(
-            crate::shared::ui::tool_button("md-read", &icons::EYE, "Read", s.markdown.mode == MarkdownMode::Read, t)
+            crate::shared::ui::tool_button("md-read", &icons::EYE, label, s.markdown.mode == MarkdownMode::Read, t)
                 .on_press(|s: &mut AppState, tx: &mut Tx| switch_mode(s, MarkdownMode::Read, tx)),
         )
         .child(
@@ -989,6 +1039,27 @@ mod tests {
         let doc = OpenDocument::from_path(&path).unwrap();
         crate::shell::present_document(&mut state, doc, false);
         state
+    }
+
+    #[test]
+    fn text_formats_open_in_the_expected_view_and_keep_the_source() {
+        let mut state = AppState::default();
+        for (ext, language, preview) in [
+            ("HTML", "html", true), ("htm", "html", true), ("csv", "csv", true),
+            ("JSON", "json", false), ("YML", "yaml", false), ("yaml", "yaml", false),
+            ("xml", "xml", false), ("log", "log", false),
+        ] {
+            let path = test_path(ext);
+            std::fs::write(&path, "original").unwrap();
+            let doc = OpenDocument::from_path(&path).unwrap();
+            crate::shell::present_document(&mut state, doc, false);
+            assert_eq!(state.markdown.language, language);
+            assert_eq!(state.markdown.mode == MarkdownMode::Read, preview);
+            switch_mode(&mut state, MarkdownMode::Split, &mut Tx::default());
+            assert_eq!(state.markdown.mode == MarkdownMode::Split, preview);
+            assert_eq!(state.markdown.content, "original");
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     #[test]

@@ -853,6 +853,15 @@ mod tests {
     }
 
     #[test]
+    fn fit_width_renders_one_texel_per_screen_pixel() {
+        let page = PageSize { width_pt: 612.0, height_pt: 792.0 };
+        for width in [846, 1692, 1701] {
+            let bucket = scale_bucket(width as f32 / page.width_pt);
+            assert_eq!(render::page_pixel_size(&page, render::render_scale(bucket)).0, width);
+        }
+    }
+
+    #[test]
     fn pages_render_off_thread_crisp_at_retina_zoom_and_cache_stays_bounded() {
         let mut rt = runtime_with_scene(scene_zoom_150);
         rt.frame(0.0);
@@ -1172,5 +1181,4 @@ mod tests {
         assert_eq!(rt.state.pdf.current_page, 1);
     }
 }
-
 

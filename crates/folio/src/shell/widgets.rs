@@ -107,7 +107,7 @@ fn file_summary(s: &AppState, t: Tokens) -> El {
 pub fn document_toolbar(s: &AppState, cx: &mut Cx<AppState>, _t: Tokens) -> El {
     match &s.document {
         Some(OpenDocument::Pdf(_)) => col().child(crate::forms::toolbar(s, cx)),
-        Some(OpenDocument::Markdown(_)) => col().child(crate::markdown::toolbar(s, cx)),
+        Some(_) if s.markdown.has_tools() => col().child(crate::markdown::toolbar(s, cx)),
         _ => col(),
     }
 }
