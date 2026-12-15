@@ -24,12 +24,12 @@ use render::{scale_bucket, ImageCache, ScrollProbe};
 
 pub(super) const MIN_ZOOM: f32 = 0.25;
 pub(super) const MAX_ZOOM: f32 = 4.0;
-pub(super) const ROW_PAD_TOP: f32 = 16.0;
+pub(super) const ROW_PAD_TOP: f32 = 14.0;
 pub(super) const ROW_PAD_BOTTOM: f32 = 20.0;
 /// Space kept clear under the last page so the floating toolbar never sits on it.
 pub(super) const TOOLBAR_CLEARANCE: f32 = 72.0;
 /// Widest a page gets at Fit Width, so wide windows keep a comfortable reading measure.
-pub(super) const READING_WIDTH: f32 = 740.0;
+pub(super) const READING_WIDTH: f32 = 680.0;
 /// Canvas left on each side of a page at Fit Width.
 pub(super) const SIDE_MARGIN: f32 = 40.0;
 pub(super) const ROW_EXTRA: f32 = ROW_PAD_TOP + ROW_PAD_BOTTOM;

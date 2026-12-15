@@ -193,10 +193,10 @@ fn page_row(
     let mut card = el()
         .key(format!("pdf-page-{page_index}"))
         .size(display_w, display_h)
-        .fill(Color::WHITE)
-        .radius(2.0)
-        .clip_rounded(2.0)
-        .shadow(6.0, 28.0, t.page_shadow);
+        .fill(t.paper)
+        .radius(3.0)
+        .clip_rounded(3.0)
+        .shadow(12.0, 36.0, t.page_shadow);
     if let Some(pixels) = pixels {
         card = card.child(
             el()
@@ -205,11 +205,11 @@ fn page_row(
                 .pixels(&pixels),
         );
         if s.theme.is_dark() {
-            // Take the glare off white paper in dark mode without changing its colours.
+            // Warm the paper to the design's #e8e6e1 in dark mode to take the glare off.
             card = card.child(
                 el().key(format!("pdf-dim-{page_index}"))
                     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .fill(Color::BLACK.alpha(0.07)),
+                    .fill(rune::color::hex("#3d3020").expect("valid hex").alpha(0.10)),
             );
         }
     } else {
@@ -369,13 +369,13 @@ fn search_bar(s: &AppState, _cx: &mut Cx<AppState>, t: Tokens) -> El {
 
 /// Zoom, page and thumbnail controls that sit in the floating bar for PDF documents.
 pub fn pill_controls(s: &AppState, _cx: &mut Cx<AppState>) -> El {
-    let dark = s.theme.is_dark();
-    let t = tokens(dark);
-    let ink = if dark { t.fg.alpha(0.86) } else { t.muted };
+    let t = tokens(s.theme.is_dark());
     let count = s.pdf.pages.len().max(1);
     let page = s.pdf.current_page.clamp(1, count);
     let zoom_label = format!("{}%", s.pdf.zoom_percent);
     let fit_label = if s.pdf.zoom_mode == ZoomMode::FitPage { "Fit width" } else { "Fit page" };
+    let thumbs = s.pdf.thumbs_shown(s);
+    let tnum = |size: f32, weight: f32| TextStyle::new(size, weight).features("'tnum' 1");
     row()
         .key("pdf-pill-controls")
         .gap(2.0)
@@ -383,30 +383,37 @@ pub fn pill_controls(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .child(
             crate::shared::ui::icon_button_colored(
                 "pdf-thumbnails",
-                &icons::LIST,
+                &icons::GRID,
                 "Thumbnails",
-                if s.pdf.thumbs_shown(s) { t.accent } else { ink },
+                if thumbs { t.accent } else { t.fg },
                 t,
             )
-            .fill(if s.pdf.thumbs_shown(s) { t.accent_soft } else { Color::TRANSPARENT })
+            .size(36.0, 36.0)
+            .radius(18.0)
+            .fill(if thumbs { t.accent_soft } else { Color::TRANSPARENT })
             .on_press(|s: &mut AppState| {
                 s.pdf.thumbs_open = !s.pdf.thumbs_open;
             }),
         )
+        .child(crate::shared::ui::bar_divider(t))
         .child(
-            text(format!("{page} / {count}"))
+            row()
                 .key("pdf-page-label")
-                .px(6.0)
-                .font(TextStyle::new(12.0, 450.0).features("'tnum' 1"))
-                .color(ink),
+                .role("status")
+                .label(format!("Page {page} of {count}"))
+                .px(10.0)
+                .items_center()
+                .child(text(page.to_string()).font(tnum(13.0, 600.0)).color(t.fg))
+                .child(text(format!(" / {count}")).font(tnum(13.0, 400.0)).color(t.muted)),
         )
         .child(crate::shared::ui::bar_divider(t))
         .child(
-            crate::shared::ui::icon_button_colored("pdf-zoom-out", &icons::MINUS, "Zoom out", ink, t)
+            crate::shared::ui::icon_button_colored("pdf-zoom-out", &icons::MINUS, "Zoom out", t.fg, t)
+                .size(32.0, 36.0)
                 .on_press(|s: &mut AppState| zoom_out(s)),
         )
         .child(
-            compact_text_button("pdf-fit-page", &zoom_label, fit_label, ink, t)
+            compact_text_button("pdf-fit-page", &zoom_label, fit_label, t.fg, t)
                 .min_w(44.0)
                 .help("Switch between fitting the width and the whole page")
                 .on_press(|s: &mut AppState| {
@@ -414,7 +421,8 @@ pub fn pill_controls(s: &AppState, _cx: &mut Cx<AppState>) -> El {
                 }),
         )
         .child(
-            crate::shared::ui::icon_button_colored("pdf-zoom-in", &icons::PLUS, "Zoom in", ink, t)
+            crate::shared::ui::icon_button_colored("pdf-zoom-in", &icons::PLUS, "Zoom in", t.fg, t)
+                .size(32.0, 36.0)
                 .motion(motion::SNAPPY)
                 .on_press(|s: &mut AppState| zoom_in(s)),
         )
@@ -434,15 +442,15 @@ fn compact_text_button(
         .focusable(true)
         .cursor(Cursor::Pointer)
         .no_window_drag()
-        .h(26.0)
+        .h(36.0)
         .min_w(22.0)
         .px(4.0)
         .center()
-        .radius(7.0)
+        .radius(18.0)
         .hover(t.hover)
         .press(t.line)
         .motion(motion::SNAPPY)
-        .child(text(label.to_owned()).font(TextStyle::new(12.0, 500.0).features("'tnum' 1")).color(ink))
+        .child(text(label.to_owned()).font(TextStyle::new(13.0, 400.0).features("'tnum' 1")).color(ink))
 }
 
 /// Page thumbnails for the sidebar layout and the toggleable floating rail.

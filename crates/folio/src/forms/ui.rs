@@ -86,12 +86,12 @@ pub fn tools(s: &AppState) -> El {
         .gap(2.0)
         .items_center()
         .child(
-            tool_button("forms-add-text", &icons::PLUS, "Text", text_active, t)
+            tool_button("forms-add-text", &icons::TEXT, "Add Text", text_active, t)
                 .help("Add free text: click anywhere on the page")
                 .on_press(super::add_text),
         )
         .child(
-            tool_button("forms-sign", &SIGN_ICON, "Sign", sign_active, t)
+            tool_button("forms-sign", &icons::SIGN, "Sign", sign_active, t)
                 .help("Draw or type a signature, or reuse a saved one")
                 .on_press(super::toggle_signature),
         )
@@ -125,12 +125,12 @@ pub fn toolbar(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .gap(2.0)
         .items_center()
         .child(
-            tool_button("forms-add-text", &icons::PLUS, "Text", text_active, t)
+            tool_button("forms-add-text", &icons::TEXT, "Add Text", text_active, t)
                 .help("Add free text: click anywhere on the page")
                 .on_press(super::add_text),
         )
         .child(
-            tool_button("forms-sign", &SIGN_ICON, "Sign", sign_active, t)
+            tool_button("forms-sign", &icons::SIGN, "Sign", sign_active, t)
                 .help("Draw or type a signature, or reuse a saved one")
                 .on_press(super::toggle_signature),
         )
@@ -1000,7 +1000,7 @@ fn signature_pad(s: &AppState, inner: &Inner, t: Tokens, view_w: f32) -> El {
                     .px(12.0)
                     .center()
                     .radius(7.0)
-                    .fill(t.accent)
+                    .fill(t.accent_fill)
                     .hover(t.accent.alpha(0.88))
                     .on_press(|s: &mut AppState| save_typed_signature(s))
                     .child(

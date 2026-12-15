@@ -26,7 +26,7 @@ use crate::shared::{AppState, DocumentKind, Layout, OpenDocument, ThemeMode, Tok
 use parse::Heading;
 
 const LINE_HEIGHT: f32 = 20.0;
-const CONTENT_WIDTH: f32 = 620.0;
+const CONTENT_WIDTH: f32 = 680.0;
 const HIGHLIGHT_SECONDS: f64 = 1.8;
 const WATCH_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -713,7 +713,7 @@ fn read_page(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
             page_card()
                 .min_h(card_min_h)
                 .px(40.0)
-                .pt(30.0)
+                .pt(22.0)
                 .pb(40.0)
                 .child(md),
         );

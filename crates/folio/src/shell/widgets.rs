@@ -9,15 +9,15 @@ use crate::shared::{AppState, OpenDocument, Tokens, icons};
 pub fn agent_panel_float(s: &AppState, cx: &mut Cx<AppState>, t: Tokens) -> El {
     col()
         .key("agent-float")
-        .pin(None, Some(4.0), Some(10.0), Some(10.0))
-        .w(300.0)
+        .pin(None, Some(8.0), Some(12.0), Some(12.0))
+        .w(344.0)
         .system_material(SystemMaterial::Glass)
-        .backdrop_blur(24.0)
+        .backdrop_blur(30.0)
         .fill(t.glass)
         .border(1.0, t.glass_border)
-        .radius(16.0)
-        .clip_rounded(16.0)
-        .shadow(10.0, 30.0, t.pill_shadow)
+        .radius(24.0)
+        .clip_rounded(24.0)
+        .shadow(14.0, 36.0, t.pill_shadow)
         .child(crate::agent::view(s, cx))
 }
 
@@ -53,42 +53,41 @@ pub fn agent_toggle(s: &AppState, t: Tokens) -> El {
     .on_press(|s: &mut AppState| s.shell.agent_open = !s.shell.agent_open)
 }
 
+/// Height of the titlebar; the body starts below it.
+pub const TITLEBAR_H: f32 = 52.0;
+
+/// The design's titlebar: the file name centred over the window and the controls on the right.
 pub fn titlebar(s: &AppState, cx: &mut Cx<AppState>, t: Tokens, trailing: El) -> El {
-    let inset = cx.chrome_insets().leading;
-    let leading = if inset > 0.0 { inset + 8.0 } else { 14.0 };
-    row()
+    let inset = cx.chrome_insets().leading.max(80.0);
+    el()
         .key("titlebar")
-        .h(40.0)
+        .h(TITLEBAR_H)
         .w_full()
-        .pl(leading)
-        .pr(10.0)
-        .items_center()
-        .gap(8.0)
         .window_drag()
-        .child(file_summary(s, t))
-        .child(el().grow(1.0))
-        .child(trailing)
+        .child(
+            row()
+                .key("titlebar-title")
+                .pin(Some(inset + 120.0), Some(0.0), Some(inset + 120.0), Some(0.0))
+                .center()
+                .child(file_summary(s, t)),
+        )
+        .child(
+            row()
+                .key("titlebar-trailing")
+                .pin(None, Some(0.0), Some(12.0), Some(0.0))
+                .items_center()
+                .child(trailing),
+        )
 }
 
 fn file_summary(s: &AppState, t: Tokens) -> El {
-    let (name, detail): (String, String) = match &s.document {
-        Some(OpenDocument::Pdf(file)) => {
-            let detail = match s.pdf.page_count() {
-                Some(count) => format!(" — {} of {}", s.pdf.current_page.min(count.max(1)), count.max(1)),
-                None => String::new(),
-            };
-            (file.title.clone(), detail)
-        }
-        Some(OpenDocument::Markdown(file)) => {
-            let mode = match s.markdown.mode {
-                crate::markdown::MarkdownMode::Read => "Reading",
-                crate::markdown::MarkdownMode::Edit => "Editing",
-            };
-            (file.title.clone(), format!(" — {mode}"))
-        }
-        Some(OpenDocument::PlainText(file)) => (file.title.clone(), " — Plain text".to_owned()),
-        None => ("Folio".to_owned(), String::new()),
+    let name = match &s.document {
+        Some(OpenDocument::Pdf(file))
+        | Some(OpenDocument::Markdown(file))
+        | Some(OpenDocument::PlainText(file)) => file.title.clone(),
+        None => "Folio".to_owned(),
     };
+    let ink = if s.document.is_some() { t.fg } else { t.muted };
     row()
         .key("file-summary")
         .items_center()
@@ -98,14 +97,11 @@ fn file_summary(s: &AppState, t: Tokens) -> El {
         .child(
             text(name)
                 .key("file-name")
-                .font(TextStyle::new(13.0, 500.0))
-                .color(t.fg)
+                .font(TextStyle::new(13.0, 600.0).tracking(-0.01))
+                .color(ink)
                 .truncate(),
         )
         .children(crate::markdown::title_dot(s, t))
-        .children((!detail.is_empty()).then(|| {
-            text(detail).font(TextStyle::new(13.0, 400.0)).color(t.muted)
-        }))
 }
 
 pub fn document_toolbar(s: &AppState, cx: &mut Cx<AppState>, _t: Tokens) -> El {
@@ -228,7 +224,7 @@ pub fn drop_overlay(t: Tokens) -> El {
                 .radius(99.0)
                 .gap(6.0)
                 .items_center()
-                .fill(t.accent)
+                .fill(t.accent_fill)
                 .child(icon(&icons::FOLDER, 14.0).color(t.accent_fg))
                 .child(
                     text("Drop to open")

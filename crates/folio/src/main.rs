@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn open_dialog_picks_a_file_and_routes_it() {
         let mut rt = runtime_with(empty_scene);
-        click(&mut rt, "open-file");
+        click(&mut rt, "welcome-open");
         assert_eq!(
             rt.file_dialog().map(|(kind, options)| (kind, options.title.clone())),
             Some((rune::FileDialogKind::Open, "Open a document".to_owned()))

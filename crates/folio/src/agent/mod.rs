@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use rune::{
-    Cursor, Cx, El, ScrollSpec, TextEdit, TextStyle, Tx, Waker, col, el, icon, row, text,
+    Color, Cursor, Cx, El, ScrollSpec, TextEdit, TextStyle, Tx, Waker, col, el, icon, row, text,
     text_input,
 };
 
@@ -561,17 +561,28 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
 }
 
 fn header_view(s: &AppState, t: Tokens) -> El {
+    let subtitle = match &s.document {
+        Some(doc) => format!("Reading {}", doc.file().title),
+        None => "No document open".to_owned(),
+    };
     let mut header = row()
         .key("agent-header")
         .w_full()
-        .px(12.0)
-        .pt(10.0)
-        .pb(6.0)
-        .gap(6.0)
+        .pl(18.0)
+        .pr(10.0)
+        .pt(14.0)
+        .pb(10.0)
+        .gap(10.0)
         .items_center()
-        .child(icon(&icons::SPARKLE, 14.0).color(t.muted))
-        .child(text("Agent").font(TextStyle::new(13.0, 500.0)).color(t.fg))
-        .child(el().grow(1.0));
+        .child(icon(&icons::SPARKLE, 18.0).color(t.accent))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(text("Agent").font(TextStyle::new(14.0, 600.0).tracking(-0.01)).color(t.fg))
+                .child(text(subtitle).font(TextStyle::new(11.0, 400.0)).color(t.muted).truncate()),
+        );
     if let Some(provider) = s.agent.effective_provider() {
         header = header.child(provider_switch(s, provider, t));
     }
@@ -600,12 +611,12 @@ fn provider_switch(s: &AppState, provider: Provider, t: Tokens) -> El {
     let mut pill = row()
         .key("agent-provider")
         .label(accessible)
-        .h(22.0)
-        .px(7.0)
+        .h(24.0)
+        .px(9.0)
         .center()
-        .radius(99.0)
-        .border(1.0, t.line)
-        .child(text(label).font(TextStyle::new(11.0, 450.0)).color(t.muted));
+        .radius(12.0)
+        .border(1.0, t.chip_edge)
+        .child(text(label).font(TextStyle::new(11.5, 450.0)).color(t.muted));
     if both {
         pill = pill
             .role("button")
@@ -786,18 +797,27 @@ fn applied_chip(message_id: u64, applied: &Applied, t: Tokens) -> El {
     let mut chip = row()
         .key("agent-applied")
         .role("status")
-        .w_fit()
-        .max_w_full()
+        .w_full()
+        .px(14.0)
+        .py(12.0)
+        .radius(16.0)
+        .fill(t.well)
         .gap(8.0)
         .items_center()
-        .child(icon(&icons::CHECK, 12.0).color(t.fg))
+        .child(
+            el().size(16.0, 16.0)
+                .radius(8.0)
+                .center()
+                .fill(t.accent_fill)
+                .child(icon(&icons::CHECK, 14.0).color(Color::WHITE)),
+        )
         .child(
             text(applied.label.as_str())
-                .font(TextStyle::new(12.0, 500.0))
+                .font(TextStyle::new(13.0, 600.0))
                 .color(t.fg),
         );
     if applied.undoable {
-        chip = chip.child(
+        chip = chip.child(text("·").font(TextStyle::new(13.0, 400.0)).color(t.muted)).child(
             row()
                 .key("agent-undo")
                 .role("button")
@@ -815,7 +835,7 @@ fn applied_chip(message_id: u64, applied: &Applied, t: Tokens) -> El {
                 })
                 .child(
                     text("Undo")
-                        .font(TextStyle::new(12.0, 500.0))
+                        .font(TextStyle::new(13.0, 600.0))
                         .color(t.accent),
                 ),
         );
@@ -845,12 +865,13 @@ fn composer(s: &AppState, chat: Option<&Chat>, t: Tokens) -> El {
     } else {
         format!("Ask about this {doc_label}…")
     };
-    let input = text_input(draft, TextStyle::new(12.5, 450.0).lh(17.5))
+    let input = text_input(draft, TextStyle::new(13.0, 400.0).lh(18.0))
         .key("agent-input")
         .label("Message the agent")
         .single_line()
-        .w_full()
-        .h(22.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .h(28.0)
         .color(t.fg)
         .placeholder(placeholder, t.muted)
         .caret(t.accent, t.accent_soft)
@@ -860,11 +881,11 @@ fn composer(s: &AppState, chat: Option<&Chat>, t: Tokens) -> El {
     let mut actions = row()
         .key("agent-composer-row")
         .w_full()
-        .mt(6.0)
         .items_center()
         .gap(6.0);
+    let send: Option<El>;
     if running {
-        actions = actions.child(el().grow(1.0)).child(stop_button(t));
+        send = Some(stop_button(t));
     } else {
         match s.document.as_ref().map(|doc| doc.kind()) {
             Some(DocumentKind::Pdf) => {
@@ -910,32 +931,38 @@ fn composer(s: &AppState, chat: Option<&Chat>, t: Tokens) -> El {
             } else {
                 Cursor::Default
             })
-            .size(24.0, 24.0)
+            .size(28.0, 28.0)
             .center()
-            .radius(12.0)
-            .fill(t.fg)
-            .hover(if can_run { t.fg.alpha(0.86) } else { t.fg })
+            .radius(14.0)
+            .fill(t.accent_fill)
+            .hover(if can_run { t.accent_fill.alpha(0.88) } else { t.accent_fill })
             .on_press(|s: &mut AppState, tx: &mut Tx| submit_composer(s, tx))
-            .child(icon(&icons::ARROW_UP, 12.0).color(t.page));
+            .child(icon(&icons::ARROW_UP, 14.0).color(Color::WHITE));
         if !can_run {
             run = run.disabled(true);
         }
-        actions = actions.child(el().grow(1.0)).child(run);
+        send = Some(run);
     }
 
+    let field = row()
+        .key("agent-field")
+        .w_full()
+        .pl(14.0)
+        .pr(6.0)
+        .py(6.0)
+        .gap(8.0)
+        .items_center()
+        .radius(20.0)
+        .fill(t.page.alpha(0.7))
+        .border(1.0, t.chip_edge)
+        .child(input)
+        .children(send);
     col()
         .key("agent-composer")
-        .mx(10.0)
-        .mt(8.0)
-        .mb(10.0)
-        .px(10.0)
-        .pt(8.0)
-        .pb(6.0)
-        .radius(12.0)
-        .fill(t.page)
-        .border(1.0, t.line)
-        .child(input)
+        .padding(12.0)
+        .gap(8.0)
         .child(actions)
+        .child(field)
 }
 
 fn stop_button(t: Tokens) -> El {
@@ -945,10 +972,10 @@ fn stop_button(t: Tokens) -> El {
         .label("Stop agent")
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .h(22.0)
-        .px(8.0)
+        .h(28.0)
+        .px(10.0)
         .center()
-        .radius(7.0)
+        .radius(14.0)
         .gap(5.0)
         .fill(t.fg)
         .hover(t.fg.alpha(0.86))
@@ -964,14 +991,14 @@ fn quick_chip(key: &'static str, label: &'static str, action: QuickAction, t: To
         .label(label)
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .h(22.0)
-        .px(8.0)
+        .h(30.0)
+        .px(12.0)
         .center()
-        .radius(99.0)
-        .border(1.0, t.line)
+        .radius(15.0)
+        .border(1.0, t.chip_edge)
         .hover(t.hover)
         .on_press(move |s: &mut AppState| run_quick(s, action))
-        .child(text(label).font(TextStyle::new(11.0, 450.0)).color(t.muted))
+        .child(text(label).font(TextStyle::new(12.0, 400.0)).color(t.fg))
 }
 
 fn not_installed_view(t: Tokens) -> El {

@@ -181,7 +181,7 @@ fn open_row(s: &AppState, t: Tokens) -> El {
                 .center()
                 .gap(6.0)
                 .radius(7.0)
-                .fill(t.accent)
+                .fill(t.accent_fill)
                 .hover(t.accent.alpha(0.88))
                 .on_press(|_: &mut AppState, tx: &mut rune::Tx| {
                     super::open_dialog(tx);
