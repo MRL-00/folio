@@ -1,4 +1,4 @@
-# <img src="assets/folio.svg" width="36" alt=""> Folio
+# <img src="assets/AppIcon.png" width="36" alt=""> Folio
 
 A lightweight, open source (MIT) macOS viewer for PDFs, Markdown, HTML, data and text files, written in Rust on
 [Rune](https://github.com/anomalyco/rune).
