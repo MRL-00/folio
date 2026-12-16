@@ -111,7 +111,12 @@ bundle, install the Rune CLI and run `rune bundle` after fetching PDFium:
 ```sh
 cargo install --git https://github.com/anomalyco/rune --rev 58a7e2436740f2a9f07d8ba8cce3da988f0f83aa rune-cli
 rune bundle
+scripts/add-document-icons.sh target/bundle/Folio.app   # before signing
 ```
+
+`rune bundle` has no per-type icon setting, so `scripts/add-document-icons.sh` copies the
+Folio document icons in `assets/DocumentIcons/` into the app and sets `CFBundleTypeIconFile`
+for each file type. Finder shows them for files that open in Folio by default.
 
 `[bundle] features = ["tooling"]` keeps Rune's headless flags in the release binary, so
 `Folio.app/Contents/MacOS/folio --list-scenes` and `--snap` work for packaged checks.
