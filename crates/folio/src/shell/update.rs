@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -40,32 +40,47 @@ pub enum Status {
 }
 
 pub(crate) enum Outcome {
-    Checked { result: Result<Option<Release>, String>, automatic: bool },
+    Checked(Result<Option<Release>, String>),
     Installed { release: Release, result: Result<(), String> },
 }
+
+/// How long Settings waits for GitHub before it reports that the check failed.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Default)]
 pub struct UpdateState {
     pub status: Status,
     pub(crate) slot: Arc<Mutex<Option<Outcome>>>,
+    /// When the GitHub request still running started. Only one runs at a time.
+    in_flight: Option<Instant>,
 }
 
-/// Check GitHub for a newer release. An automatic check stays quiet unless it finds one.
+/// Check GitHub for a newer release. An automatic check stays quiet unless it finds one; a
+/// manual check shows its answer in Settings, including the answer to a check already running.
 pub fn check(s: &mut AppState, automatic: bool) {
-    if matches!(s.shell.update.status, Status::Checking | Status::Installing(_)) {
+    let update = &mut s.shell.update;
+    if matches!(update.status, Status::Installing(_)) {
         return;
     }
     if !automatic {
-        s.shell.update.status = Status::Checking;
+        update.status = Status::Checking;
     }
+    if update.in_flight.is_some() {
+        return;
+    }
+    update.in_flight = Some(Instant::now());
     let delay = if automatic { Duration::from_secs(3) } else { Duration::ZERO };
-    let slot = Arc::clone(&s.shell.update.slot);
+    let slot = Arc::clone(&update.slot);
     let wake = s.shell.waker.clone();
+    if let Some(wake) = wake.clone() {
+        // Wake `poll` after the timeout even if the request never answers.
+        let _ = rune::task::spawn_after("folio update timeout", delay + CHECK_TIMEOUT, move || wake());
+    }
     let _ = rune::task::spawn_after("folio update check", delay, move || {
         let result = fetch_latest().map(|release| {
             is_newer(&release.version, CURRENT_VERSION).then_some(release)
         });
-        deliver(&slot, wake, Outcome::Checked { result, automatic });
+        deliver(&slot, wake, Outcome::Checked(result));
     });
 }
 
@@ -92,26 +107,37 @@ fn deliver(slot: &Mutex<Option<Outcome>>, wake: Option<rune::Waker>, outcome: Ou
 /// Apply a finished check or install. Returns true when visible state changed.
 pub(crate) fn poll(s: &mut AppState) -> bool {
     let outcome = s.shell.update.slot.lock().ok().and_then(|mut slot| slot.take());
-    let Some(outcome) = outcome else { return false };
     let update = &mut s.shell.update;
+    let Some(outcome) = outcome else {
+        if update.status == Status::Checking
+            && update.in_flight.is_some_and(|started| started.elapsed() >= CHECK_TIMEOUT)
+        {
+            update.status = Status::Failed("Couldn't check for updates: GitHub didn't answer".to_owned());
+            return true;
+        }
+        return false;
+    };
     match outcome {
-        Outcome::Checked { result: Ok(Some(release)), automatic } => {
-            if automatic && !s.shell.settings_open {
-                s.shell.notice = Some(format!(
-                    "Folio {} is available. Open Settings (⌘,) to update.",
-                    release.version
-                ));
+        Outcome::Checked(result) => {
+            update.in_flight = None;
+            let shown = update.status == Status::Checking;
+            match result {
+                Ok(Some(release)) => {
+                    if !shown && !s.shell.settings_open {
+                        s.shell.notice = Some(format!(
+                            "Folio {} is available. Open Settings (⌘,) to update.",
+                            release.version
+                        ));
+                    }
+                    update.status = Status::Available(release);
+                }
+                Ok(None) if shown => update.status = Status::UpToDate,
+                Err(error) if shown => {
+                    update.status = Status::Failed(format!("Couldn't check for updates: {error}"));
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("folio: update check failed: {error}"),
             }
-            update.status = Status::Available(release);
-        }
-        Outcome::Checked { result, automatic: true } => {
-            if let Err(error) = result {
-                eprintln!("folio: update check failed: {error}");
-            }
-        }
-        Outcome::Checked { result: Ok(None), automatic: false } => update.status = Status::UpToDate,
-        Outcome::Checked { result: Err(error), automatic: false } => {
-            update.status = Status::Failed(format!("Couldn't check for updates: {error}"));
         }
         Outcome::Installed { release, result: Ok(()) } => update.status = Status::Installed(release),
         Outcome::Installed { release, result: Err(error) } => {
@@ -294,6 +320,24 @@ mod tests {
         assert!(!is_newer("v0.2.1", "0.2.1.0"));
         assert!(!is_newer("0.2.0", "0.2.1"));
         assert!(!is_newer("0.1.9", "0.2.0"));
+    }
+
+    #[test]
+    fn a_waiting_manual_check_always_gets_an_answer() {
+        let mut s = crate::shell::initial_state();
+        // The launch check is already running when the user asks; its answer is the one shown.
+        s.shell.update.in_flight = Some(Instant::now());
+        check(&mut s, false);
+        assert_eq!(s.shell.update.status, Status::Checking);
+        deliver(&s.shell.update.slot, None, Outcome::Checked(Ok(None)));
+        assert!(poll(&mut s));
+        assert_eq!(s.shell.update.status, Status::UpToDate);
+
+        // A request that never answers ends with a failure instead of checking forever.
+        s.shell.update.status = Status::Checking;
+        s.shell.update.in_flight = Instant::now().checked_sub(CHECK_TIMEOUT);
+        assert!(poll(&mut s));
+        assert!(matches!(s.shell.update.status, Status::Failed(_)));
     }
 
     #[test]
