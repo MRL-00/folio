@@ -7,6 +7,7 @@ use crate::shared::tokens::typography;
 use crate::shared::{AppState, Layout, Tokens, icons};
 
 use super::widgets::segment_button;
+use super::update::{self, Status};
 use super::{Appearance, files};
 
 pub fn overlay(s: &AppState, _cx: &mut Cx<AppState>, t: Tokens) -> El {
@@ -81,6 +82,7 @@ fn card(s: &AppState, t: Tokens) -> El {
                 ),
         )
         .child(open_row(s, t))
+        .child(updates_row(s, t))
         .child(
             text("Changes apply immediately and are remembered next time you open Folio.")
                 .w_full()
@@ -170,23 +172,95 @@ fn open_row(s: &AppState, t: Tokens) -> El {
                 ),
         )
         .child(
-            row()
-                .key("settings-open-button")
-                .role("button")
-                .label("Open a document")
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .h(28.0)
-                .px(10.0)
-                .center()
-                .gap(6.0)
-                .radius(7.0)
-                .fill(t.accent_fill)
-                .hover(t.accent.alpha(0.88))
+            action_button("settings-open-button", "Open a document", t)
                 .on_press(|_: &mut AppState, tx: &mut rune::Tx| {
                     super::open_dialog(tx);
                 })
                 .child(icon(&icons::FOLDER, 13.0).color(t.accent_fg))
                 .child(text("Open…").font(TextStyle::new(12.0, 500.0)).color(t.accent_fg)),
         )
+}
+
+fn action_button(key: &str, label: &str, t: Tokens) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .h(28.0)
+        .px(10.0)
+        .center()
+        .gap(6.0)
+        .radius(7.0)
+        .fill(t.accent_fill)
+        .hover(t.accent.alpha(0.88))
+}
+
+fn updates_row(s: &AppState, t: Tokens) -> El {
+    let can_install = update::can_install();
+    let (detail, button) = match &s.shell.update.status {
+        Status::Idle => ("Folio checks GitHub for a new version each time it opens.".to_owned(), Some("Check for Updates")),
+        Status::Checking => ("Checking GitHub for a new version…".to_owned(), None),
+        Status::UpToDate => ("You're using the latest version.".to_owned(), Some("Check for Updates")),
+        Status::Available(release) if can_install && release.zip_url.is_some() => {
+            (format!("Folio {} is available.", release.version), Some("Update"))
+        }
+        Status::Available(release) => {
+            (format!("Folio {} is available to download from GitHub.", release.version), Some("Download"))
+        }
+        Status::Installing(release) => (format!("Downloading and checking Folio {}…", release.version), None),
+        Status::Installed(release) => {
+            (format!("Folio {} is installed. Restart Folio to start using it.", release.version), Some("Restart"))
+        }
+        Status::Failed(message) => (message.clone(), Some("Try Again")),
+    };
+    let button = match button {
+        Some(label) => action_button("settings-update-button", label, t)
+            .on_press(|s: &mut AppState, tx: &mut rune::Tx| match s.shell.update.status.clone() {
+                Status::Available(release) if update::can_install() && release.zip_url.is_some() => {
+                    update::install(s, release);
+                }
+                Status::Available(release) => {
+                    let _ = tx.open_url(&release.page_url);
+                }
+                Status::Installed(_) => tx.request_relaunch_with_reason(rune::QuitReason::Update),
+                _ => update::check(s, false),
+            })
+            .child(text(label).font(TextStyle::new(12.0, 500.0)).color(t.accent_fg)),
+        None => row()
+            .key("settings-update-busy")
+            .h(28.0)
+            .px(10.0)
+            .center()
+            .radius(7.0)
+            .fill(t.track)
+            .child(text("Working…").font(TextStyle::new(12.0, 500.0)).color(t.muted)),
+    };
+    row()
+        .key("settings-update-row")
+        .w_full()
+        .items_center()
+        .gap(10.0)
+        .child(
+            col()
+                .grow(1.0)
+                .gap(2.0)
+                .child(
+                    text(format!("Folio {}", update::CURRENT_VERSION))
+                        .key("settings-version")
+                        .font(TextStyle::new(13.0, 500.0))
+                        .color(t.fg),
+                )
+                .child(
+                    text(detail)
+                        .key("settings-update-status")
+                        .role("status")
+                        .w_full()
+                        .wrap()
+                        .font(TextStyle::new(11.5, 450.0).lh(16.0))
+                        .color(t.muted),
+                ),
+        )
+        .child(button)
 }

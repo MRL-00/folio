@@ -1,4 +1,5 @@
-//! Native macOS menu bar: File > Open, Open Recent, Close, Settings.
+//! Native macOS menu bar: File > Open, Open Recent, Close, Settings, and Check for Updates in
+//! the app menu.
 
 use std::cell::RefCell;
 
@@ -27,6 +28,12 @@ fn close_action(s: &mut AppState, tx: &mut Tx) {
 
 fn settings_action(s: &mut AppState, tx: &mut Tx) {
     s.shell.settings_open = true;
+    tx.instant();
+}
+
+fn check_updates_action(s: &mut AppState, tx: &mut Tx) {
+    s.shell.settings_open = true;
+    super::update::check(s, false);
     tx.instant();
 }
 
@@ -73,6 +80,7 @@ fn menu_items_for_recents(recents: &[RecentFile]) -> Vec<MenuItem<AppState>> {
             .id("file-settings")
             .key_equivalent(shortcut("cmd+,"))
             .menu(file_menu),
+        MenuItem::new("Check for Updates…", check_updates_action).id("app-check-updates"),
     ]
 }
 

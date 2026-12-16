@@ -6,6 +6,7 @@ mod layouts;
 mod menu;
 mod palette;
 mod settings;
+mod update;
 mod widgets;
 
 use std::collections::BTreeMap;
@@ -88,6 +89,9 @@ pub struct ShellState {
     pub system_dark: Arc<AtomicBool>,
     pub recent_times: BTreeMap<PathBuf, i64>,
     pub startup: Arc<Mutex<Option<files::StartupData>>>,
+    pub update: update::UpdateState,
+    /// Wakes the UI thread when background work, such as an update check, finishes.
+    pub waker: Option<Waker>,
 }
 
 impl Default for ShellState {
@@ -107,6 +111,8 @@ impl Default for ShellState {
             system_dark: Arc::new(AtomicBool::new(false)),
             recent_times: BTreeMap::new(),
             startup: Arc::new(Mutex::new(None)),
+            update: update::UpdateState::default(),
+            waker: None,
         }
     }
 }
@@ -139,8 +145,10 @@ pub fn initial_state() -> AppState {
     state
 }
 
-/// Spawn the background load of persisted settings and recents once the UI is starting.
+/// Spawn the background load of persisted settings and recents and the update check once the
+/// UI is starting.
 pub fn setup(s: &mut AppState, wake: Waker) {
+    s.shell.waker = Some(wake.clone());
     if cfg!(test) || running_headless_cli() {
         return;
     }
@@ -152,6 +160,7 @@ pub fn setup(s: &mut AppState, wake: Waker) {
         }
         wake();
     });
+    update::check(s, true);
 }
 
 fn running_headless_cli() -> bool {
@@ -275,6 +284,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = crate::pdf::poll(s, now, tx);
     changed |= crate::markdown::poll(s, now, tx);
+    changed |= update::poll(s);
 
     if let Some(data) = files::take_startup(s) {
         files::apply_startup(s, data);
