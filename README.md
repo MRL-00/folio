@@ -3,7 +3,7 @@
 A lightweight, open source (MIT) macOS viewer for PDFs, Markdown, HTML, data and text files, written in Rust on
 [Rune](https://github.com/anomalyco/rune).
 
-**[Download Folio for Apple silicon](https://github.com/MRL-00/folio/releases/download/v0.2.1/Folio-0.2.1-macOS-arm64.zip)**
+**[Download Folio for Apple silicon](https://github.com/MRL-00/folio/releases/download/v0.2.2/Folio-0.2.2-macOS-arm64.zip)**
 or [build it yourself](#build-and-run).
 
 The free download is signed and notarised for macOS 13 or later. Unzip it and drag Folio
