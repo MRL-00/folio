@@ -1277,7 +1277,9 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 name = "folio"
 version = "0.2.4"
 dependencies = [
+ "base64",
  "csv",
+ "image",
  "lopdf",
  "pdfium-render",
  "rune",
@@ -2021,6 +2023,7 @@ dependencies = [
  "byteorder-lite",
  "moxcms",
  "num-traits",
+ "png",
  "zune-core",
  "zune-jpeg",
 ]

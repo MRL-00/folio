@@ -139,6 +139,8 @@ pub struct PdfState {
     pub(super) zoom_mode: ZoomMode,
     pub(super) thumbs_open: bool,
     pub(super) path: Option<PathBuf>,
+    /// Bytes the pages are drawn from in place of the file, see [`reload`].
+    pub(super) drawn: Option<Arc<Vec<u8>>>,
     pub(super) pages: Vec<PageSize>,
     pub(super) texts: Vec<PageContent>,
     pub(super) text_pending: bool,
@@ -164,6 +166,7 @@ impl Default for PdfState {
             zoom_mode: ZoomMode::Manual,
             thumbs_open: false,
             path: None,
+            drawn: None,
             pages: Vec::new(),
             texts: Vec::new(),
             text_pending: false,
@@ -248,6 +251,7 @@ impl PdfState {
 /// is routed to the viewer (from the scene setup, Open dialog, Finder open-with, or drag and drop).
 pub fn open_file(state: &mut PdfState, path: &Path) {
     state.path = Some(path.to_path_buf());
+    state.drawn = None;
     state.current_page = 1;
     state.zoom_mode = ZoomMode::FitWidth;
     state.search.open = false;
@@ -289,7 +293,8 @@ pub fn open_file(state: &mut PdfState, path: &Path) {
 }
 
 /// Re-render after Part 3 (forms) changes the document, preserving zoom and page position.
-pub fn reload(state: &mut AppState) {
+/// `drawn` replaces the file as what the pages are drawn from.
+pub fn reload(state: &mut AppState, drawn: Option<Vec<u8>>) {
     let Some(OpenDocument::Pdf(file)) = &state.document else { return; };
     let path = file.path.clone();
     let page = state.pdf.current_page;
@@ -305,6 +310,7 @@ pub fn reload(state: &mut AppState) {
     state.pdf.text_pending = false;
     state.pdf.thumb_visible = 0..0;
     state.pdf.path = Some(path.clone());
+    state.pdf.drawn = drawn.map(Arc::new);
     state.pdf.revision = revision.wrapping_add(1);
     state
         .pdf
@@ -1154,7 +1160,7 @@ mod tests {
 
         let mut cache_after_reload = 1;
         rt.update(|s, _| {
-            reload(s);
+            reload(s, None);
             cache_after_reload = s.pdf.cache.total_bytes();
         });
         assert_eq!(cache_after_reload, 0);

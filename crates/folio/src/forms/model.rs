@@ -1,6 +1,11 @@
 //! Form, free-text and signature models that do not depend on the window.
 
-use rune::TextEdit;
+use std::io::Cursor;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use image::{ImageFormat, RgbaImage};
+use rune::{Pixels, TextEdit};
 
 /// The kinds of AcroForm fields Folio fills in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +94,55 @@ pub(crate) struct FreeText {
     pub edit: TextEdit,
 }
 
+impl FreeText {
+    /// Height of the text's box; the text sits vertically centred in it.
+    pub fn height(&self) -> f32 {
+        (self.size * 1.65).max(22.0)
+    }
+}
+
+/// Ink lifted from a photo: transparent everywhere except the pen strokes.
+#[derive(Clone)]
+pub struct SignatureImage {
+    pub(crate) ink: RgbaImage,
+    pub(crate) pixels: Pixels,
+}
+
+impl SignatureImage {
+    pub(crate) fn new(ink: RgbaImage) -> Self {
+        let pixels = Pixels::from_rgba(ink.width(), ink.height(), ink.as_raw().clone());
+        Self { ink, pixels }
+    }
+
+    pub(crate) fn aspect(&self) -> f32 {
+        self.ink.width() as f32 / self.ink.height().max(1) as f32
+    }
+
+    fn encode(&self) -> Option<String> {
+        let mut png = Cursor::new(Vec::new());
+        self.ink.write_to(&mut png, ImageFormat::Png).ok()?;
+        Some(BASE64.encode(png.into_inner()))
+    }
+
+    fn decode(raw: &str) -> Option<Self> {
+        let png = BASE64.decode(raw).ok()?;
+        let ink = image::load_from_memory_with_format(&png, ImageFormat::Png).ok()?;
+        Some(Self::new(ink.into_rgba8()))
+    }
+}
+
+impl PartialEq for SignatureImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.ink == other.ink
+    }
+}
+
+impl std::fmt::Debug for SignatureImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SignatureImage({}x{})", self.ink.width(), self.ink.height())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SignatureKind {
     /// Strokes normalised to 0..1 inside a box whose physical aspect is `aspect` (width /
@@ -99,6 +153,8 @@ pub enum SignatureKind {
     },
     /// A name typed in a handwriting-style font.
     Typed { text: String, font: String },
+    /// Ink lifted from a photo of a handwritten signature.
+    Photo(SignatureImage),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -116,11 +172,16 @@ impl Signature {
                 let chars = text.chars().count().max(1) as f32;
                 (chars * 0.52).clamp(1.8, 6.0)
             }
+            SignatureKind::Photo(image) => image.aspect(),
         }
     }
 
     pub fn default_size(&self) -> (f32, f32) {
         let w = 170.0;
+        if let SignatureKind::Photo(image) = &self.kind {
+            let h = (w / image.aspect()).min(95.0);
+            return (h * image.aspect(), h);
+        }
         let h = (w / self.aspect()).clamp(34.0, 95.0);
         (w, h)
     }
@@ -259,6 +320,11 @@ pub(crate) fn encode_signatures(signatures: &[Signature]) -> String {
                     escape(font)
                 ));
             }
+            SignatureKind::Photo(image) => {
+                if let Some(data) = image.encode() {
+                    lines.push(format!("photo\t{}\t{}\t{data}", escape(&sig.id), escape(&sig.name)));
+                }
+            }
         }
     }
     lines.join("\n")
@@ -314,6 +380,15 @@ pub(crate) fn decode_signatures(raw: &str) -> Vec<Signature> {
                         id,
                         name,
                         kind: SignatureKind::Typed { text, font },
+                    });
+                }
+            }
+            "photo" => {
+                if let Some(image) = SignatureImage::decode(parts[3]) {
+                    out.push(Signature {
+                        id: unescape(parts[1]),
+                        name: unescape(parts[2]),
+                        kind: SignatureKind::Photo(image),
                     });
                 }
             }
@@ -373,6 +448,13 @@ mod tests {
                     text: "Matt List | NZ".into(),
                     font: "script".into(),
                 },
+            },
+            Signature {
+                id: "sig-3".into(),
+                name: "Signature 3".into(),
+                kind: SignatureKind::Photo(SignatureImage::new(RgbaImage::from_fn(3, 2, |x, y| {
+                    image::Rgba([20, 30, 120, (x * 100 + y) as u8])
+                }))),
             },
         ];
         let encoded = encode_signatures(&sigs);

@@ -1,10 +1,11 @@
 //! PDF forms and signing (Part 3): real AcroForm fields read with PDFium, free text,
-//! drawn or typed signatures saved in Rune prefs, save in place / Save As, and flattened
+//! drawn, typed or photographed signatures saved in Rune prefs, save in place / Save As, and flattened
 //! export. The overlay is returned by [`page_overlay`] for the PDF viewer (Part 2) to stack
 //! over each rendered page.
 
 mod model;
 mod pdf;
+mod photo;
 mod ui;
 
 use std::cell::{Ref, RefCell};
@@ -15,9 +16,9 @@ use rune::{FileDialogOptions, Key, KeyEvent, TextEdit, Tx};
 
 use crate::shared::{AppState, DocumentFile, OpenDocument};
 
-pub use model::{FieldInfo, FieldKind, Signature, SignatureKind};
+pub use model::{FieldInfo, FieldKind, Signature, SignatureImage, SignatureKind};
 pub(crate) use model::{FreeText, Placement};
-pub use ui::{page_overlay, share_menu, toolbar, tools};
+pub use ui::{page_overlay, share_menu, toolbar, tools, window_overlay};
 
 pub(crate) const PAD_W: f32 = 360.0;
 pub(crate) const PAD_H: f32 = 150.0;
@@ -36,6 +37,7 @@ pub(crate) enum PadMode {
     #[default]
     Draw,
     Type,
+    Photo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +69,8 @@ pub(crate) struct Inner {
     pub undo: Vec<Vec<(String, String)>>,
     pub next_id: u64,
     pub load_error: Option<String>,
+    /// [`Inner::edits`] as last written to disk, or as opened.
+    pub saved_edits: String,
 }
 
 impl Inner {
@@ -82,7 +86,28 @@ impl Inner {
             undo: Vec::new(),
             next_id: 1,
             load_error: None,
+            saved_edits: String::new(),
         }
+    }
+
+    /// Everything Save would write, in a form that can be compared.
+    fn edits(&self) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        for field in &self.fields {
+            let _ = writeln!(out, "{}={}", field.name, field.current_value());
+        }
+        for t in self.free_texts.iter().filter(|t| !t.edit.text.trim().is_empty()) {
+            let _ = writeln!(out, "text {} {} {} {}", t.page, t.x, t.y, t.edit.text);
+        }
+        for p in &self.placements {
+            let _ = writeln!(out, "sign {} {} {} {} {} {}", p.id, p.page, p.x, p.y, p.w, p.h);
+        }
+        out
+    }
+
+    pub fn has_unsaved_edits(&self) -> bool {
+        self.edits() != self.saved_edits
     }
 
     pub fn next_id(&mut self) -> u64 {
@@ -101,6 +126,7 @@ pub struct FormsState {
     pub(crate) pad_mode: PadMode,
     pub(crate) pad_strokes: Vec<Vec<[f32; 2]>>,
     pub(crate) pad_typed: TextEdit,
+    pub(crate) pad_photo: Option<SignatureImage>,
     pub(crate) placing_signature: Option<String>,
     pub(crate) selected_placement: Option<u64>,
     pub(crate) selected_free_text: Option<u64>,
@@ -120,6 +146,7 @@ impl Default for FormsState {
             pad_mode: PadMode::Draw,
             pad_strokes: Vec::new(),
             pad_typed: TextEdit::new(""),
+            pad_photo: None,
             placing_signature: None,
             selected_placement: None,
             selected_free_text: None,
@@ -168,6 +195,7 @@ fn sync_inner(inner: &mut Inner, path: Option<&Path>) {
                 inner.original = bytes;
                 inner.page_sizes = loaded.page_sizes;
                 inner.fields = loaded.fields;
+                inner.saved_edits = inner.edits();
             }
             Err(message) => inner.load_error = Some(message),
         },
@@ -311,6 +339,7 @@ pub(crate) fn select_option(state: &mut AppState, field_index: usize, option: St
 }
 
 pub(crate) fn place_free_text(state: &mut AppState, page: usize, x: f32, y: f32) -> u64 {
+    finish_free_text(state);
     let inner = inner_mut(state);
     let id = inner.next_id();
     inner.free_texts.push(FreeText {
@@ -327,6 +356,15 @@ pub(crate) fn place_free_text(state: &mut AppState, page: usize, x: f32, y: f32)
     id
 }
 
+/// Stop editing the selected text, discarding it when nothing was typed.
+pub(crate) fn finish_free_text(state: &mut AppState) {
+    if let Some(id) = state.forms.selected_free_text.take() {
+        inner_mut(state)
+            .free_texts
+            .retain(|item| item.id != id || !item.edit.text.trim().is_empty());
+    }
+}
+
 pub(crate) fn delete_free_text(state: &mut AppState, id: u64) {
     let inner = inner_mut(state);
     inner.free_texts.retain(|item| item.id != id);
@@ -335,27 +373,25 @@ pub(crate) fn delete_free_text(state: &mut AppState, id: u64) {
     }
 }
 
-pub(crate) fn select_signature_tool(state: &mut AppState) {
-    state.forms.open_dropdown = None;
-    state.forms.selected_placement = None;
-    state.forms.selected_free_text = None;
-    state.forms.signed = false;
+pub(crate) fn close_pad(state: &mut AppState) {
+    state.forms.pad_open = false;
+    state.forms.pad_strokes.clear();
+    state.forms.pad_photo = None;
+    state.forms.notice = None;
 }
 
 /// Command palette action: toggle the signature pad open or closed.
 pub fn toggle_signature(state: &mut AppState) {
+    let open = !state.forms.pad_open;
+    close_pad(state);
+    finish_free_text(state);
     state.forms.tool = Tool::Plain;
     state.forms.open_dropdown = None;
     state.forms.selected_placement = None;
-    state.forms.selected_free_text = None;
-    if state.forms.pad_open {
-        state.forms.pad_open = false;
-        state.forms.pad_strokes.clear();
-    } else {
-        select_signature_tool(state);
+    state.forms.placing_signature = None;
+    if open {
         state.forms.pad_open = true;
         state.forms.pad_mode = PadMode::Draw;
-        state.forms.pad_strokes.clear();
     }
 }
 
@@ -367,7 +403,8 @@ pub fn add_text(state: &mut AppState) {
         state.forms.open_dropdown = None;
         state.forms.placing_signature = None;
         state.forms.selected_placement = None;
-        state.forms.selected_free_text = None;
+        state.forms.notice = None;
+        finish_free_text(state);
         Tool::Text
     };
 }
@@ -378,27 +415,7 @@ pub(crate) fn save_drawn_signature(state: &mut AppState) {
         state.forms.notice = Some("Draw a signature first".to_owned());
         return;
     };
-    let inner = inner_mut(state);
-    let next = inner
-        .signatures
-        .iter()
-        .filter_map(|sig| sig.id.strip_prefix("sig-")?.parse::<u32>().ok())
-        .max()
-        .unwrap_or(0)
-        + 1;
-    let id = format!("sig-{next}");
-    let signature = Signature {
-        id: id.clone(),
-        name: format!("Signature {next}"),
-        kind: SignatureKind::Drawn { strokes, aspect },
-    };
-    inner.signatures.push(signature);
-    persist_signatures(inner);
-    state.forms.placing_signature = Some(id);
-    state.forms.pad_open = false;
-    state.forms.pad_strokes.clear();
-    state.forms.signed = false;
-    state.forms.notice = Some("Click on the page to place your signature".to_owned());
+    add_signature(state, None, SignatureKind::Drawn { strokes, aspect });
 }
 
 pub(crate) fn save_typed_signature(state: &mut AppState) {
@@ -407,6 +424,38 @@ pub(crate) fn save_typed_signature(state: &mut AppState) {
         state.forms.notice = Some("Type your name first".to_owned());
         return;
     }
+    state.forms.pad_typed.replace_text("");
+    let kind = SignatureKind::Typed { text: text.clone(), font: "script".into() };
+    add_signature(state, Some(text), kind);
+}
+
+pub(crate) fn save_photo_signature(state: &mut AppState) {
+    if let Some(image) = state.forms.pad_photo.take() {
+        add_signature(state, None, SignatureKind::Photo(image));
+    }
+}
+
+pub(crate) fn photo_dialog(tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: "Choose a photo of your signature".into(),
+        ..FileDialogOptions::new()
+    }
+    .filter("Photos", photo::PHOTO_EXTENSIONS);
+    tx.open_file(options, |s: &mut AppState, result, _tx| match result {
+        Ok(Some(path)) => match photo::read_signature_photo(&path) {
+            Ok(image) => {
+                s.forms.pad_photo = Some(image);
+                s.forms.notice = None;
+            }
+            Err(message) => s.forms.notice = Some(message),
+        },
+        Ok(None) => {}
+        Err(err) => s.forms.notice = Some(format!("Open dialog error: {err}")),
+    });
+}
+
+/// Save a new signature for reuse and start placing it.
+fn add_signature(state: &mut AppState, name: Option<String>, kind: SignatureKind) {
     let inner = inner_mut(state);
     let next = inner
         .signatures
@@ -416,27 +465,25 @@ pub(crate) fn save_typed_signature(state: &mut AppState) {
         .unwrap_or(0)
         + 1;
     let id = format!("sig-{next}");
-    let signature = Signature {
+    inner.signatures.push(Signature {
         id: id.clone(),
-        name: text.clone(),
-        kind: SignatureKind::Typed {
-            text: text.clone(),
-            font: "script".into(),
-        },
-    };
-    inner.signatures.push(signature);
+        name: name.unwrap_or_else(|| format!("Signature {next}")),
+        kind,
+    });
     persist_signatures(inner);
-    state.forms.placing_signature = Some(id);
-    state.forms.pad_open = false;
-    state.forms.pad_typed.replace_text("");
-    state.forms.signed = false;
-    state.forms.notice = Some("Click on the page to place your signature".to_owned());
+    choose_saved_signature(state, &id);
 }
 
 pub(crate) fn choose_saved_signature(state: &mut AppState, id: &str) {
+    close_pad(state);
     state.forms.placing_signature = Some(id.to_owned());
-    state.forms.pad_open = false;
-    state.forms.notice = Some("Click on the page to place your signature".to_owned());
+}
+
+/// Forget a saved signature. Copies already placed on a page stay.
+pub(crate) fn remove_signature(state: &mut AppState, id: &str) {
+    let inner = inner_mut(state);
+    inner.signatures.retain(|sig| sig.id != id);
+    persist_signatures(inner);
 }
 
 pub(crate) fn place_signature(state: &mut AppState, page: usize, x: f32, y: f32) {
@@ -452,15 +499,15 @@ pub(crate) fn place_signature(state: &mut AppState, page: usize, x: f32, y: f32)
     let page_w = inner.page_sizes.get(page).map(|s| s.0).unwrap_or(595.0);
     let page_h = inner.page_sizes.get(page).map(|s| s.1).unwrap_or(842.0);
     let placement_id = inner.next_id();
-    let px = x.clamp(0.0, (page_w - 40.0).max(0.0));
-    let py = y.clamp(0.0, (page_h - 30.0).max(0.0));
+    let px = x.clamp(0.0, (page_w - w).max(0.0));
+    let py = y.clamp(0.0, (page_h - h).max(0.0));
     inner.placements.push(Placement {
         id: placement_id,
         page,
         x: px,
         y: py,
-        w: w.min(page_w - px).max(40.0),
-        h: h.min(page_h - py).max(20.0),
+        w,
+        h,
         signature,
     });
     state.forms.placing_signature = None;
@@ -471,6 +518,7 @@ pub(crate) fn place_signature(state: &mut AppState, page: usize, x: f32, y: f32)
 }
 
 pub(crate) fn start_drag(state: &mut AppState, id: u64, kind: DragKind, page_w: f32, page_h: f32) {
+    finish_free_text(state);
     let inner = inner_mut(state);
     let Some(placement) = inner.placements.iter().find(|p| p.id == id) else {
         return;
@@ -487,6 +535,16 @@ pub(crate) fn start_drag(state: &mut AppState, id: u64, kind: DragKind, page_w: 
     });
     state.forms.selected_placement = Some(id);
     state.forms.selected_free_text = None;
+}
+
+/// Move added text by a drag from where it was when the drag began.
+pub(crate) fn drag_free_text(state: &mut AppState, id: u64, start: [f32; 2], delta: [f32; 2]) {
+    let inner = inner_mut(state);
+    if let Some(item) = inner.free_texts.iter_mut().find(|item| item.id == id) {
+        let (page_w, page_h) = inner.page_sizes.get(item.page).copied().unwrap_or((595.0, 842.0));
+        item.x = (start[0] + delta[0]).clamp(0.0, (page_w - 24.0).max(0.0));
+        item.y = (start[1] + delta[1]).clamp(0.0, (page_h - item.height()).max(0.0));
+    }
 }
 
 pub(crate) fn drag_to(state: &mut AppState, dx: f32, dy: f32, scale: f32) {
@@ -514,7 +572,7 @@ pub(crate) fn drag_to(state: &mut AppState, dx: f32, dy: f32, scale: f32) {
                 new_w = (new_h * aspect).min(max_w);
             }
             placement.w = new_w;
-            placement.h = new_h.max(20.0);
+            placement.h = new_h;
         }
     }
 }
@@ -550,8 +608,7 @@ fn delete_selected(state: &mut AppState) -> bool {
 
 fn close_transient(state: &mut AppState) -> bool {
     if state.forms.pad_open {
-        state.forms.pad_open = false;
-        state.forms.pad_strokes.clear();
+        close_pad(state);
         return true;
     }
     if state.forms.placing_signature.take().is_some() {
@@ -565,12 +622,9 @@ fn close_transient(state: &mut AppState) -> bool {
         state.forms.tool = Tool::Plain;
         return true;
     }
-    if state.forms.selected_placement.take().is_some()
-        || state.forms.selected_free_text.take().is_some()
-    {
-        return true;
-    }
-    false
+    let editing_text = state.forms.selected_free_text.is_some();
+    finish_free_text(state);
+    state.forms.selected_placement.take().is_some() || editing_text
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -624,7 +678,7 @@ pub(crate) fn save_in_place(state: &mut AppState) -> Result<PathBuf, String> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     state.forms.notice = Some(format!("Saved {name}"));
-    reload_pdf(state);
+    after_save(state);
     Ok(path)
 }
 
@@ -644,7 +698,7 @@ pub(crate) fn save_as(state: &mut AppState, path: &Path) -> Result<(), String> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     state.forms.notice = Some(format!("Saved {name}"));
-    reload_pdf(state);
+    after_save(state);
     Ok(())
 }
 
@@ -736,9 +790,17 @@ pub(crate) fn export_dialog(state: &mut AppState, tx: &mut Tx) {
     });
 }
 
-/// Re-read the saved PDF through the viewer so rendered pages match the saved form values.
-fn reload_pdf(state: &mut AppState) {
-    crate::pdf::reload(state);
+/// Re-read the saved PDF through the viewer. Added text and signatures stay movable after a
+/// save, so the viewer draws the page without them and the overlay draws them on top.
+fn after_save(state: &mut AppState) {
+    let inner = inner_mut(state);
+    inner.saved_edits = inner.edits();
+    let page = if inner.free_texts.is_empty() && inner.placements.is_empty() {
+        None
+    } else {
+        pdf::patch_form_values(&inner.original, &inner.fields).ok()
+    };
+    crate::pdf::reload(state, page);
 }
 
 /// Global key hook registered by a one-line call in `shell::on_key`.
@@ -791,6 +853,7 @@ fn scene_enter(state: &mut AppState, dark: bool) -> &mut Inner {
     state.forms.tool = Tool::Plain;
     state.forms.pad_open = false;
     state.forms.pad_strokes.clear();
+    state.forms.pad_photo = None;
     state.forms.placing_signature = None;
     state.forms.selected_placement = None;
     state.forms.selected_free_text = None;
@@ -1295,6 +1358,7 @@ mod tests {
             .gap(12.0)
             .child(toolbar(s, cx))
             .child(crate::pdf::view(s, cx))
+            .children(window_overlay(s))
     }
 
     fn click_key(rt: &mut rune::Runtime<AppState>, key: &str) {
@@ -1472,6 +1536,102 @@ mod tests {
             Some("Card")
         );
         assert_eq!(values.get("agree_terms").map(String::as_str), Some("true"));
+    }
+
+    fn shell_runtime(state: AppState) -> rune::Runtime<AppState> {
+        let spec = rune::AppSpec::<AppState> {
+            on_key: Some(crate::shell::on_key),
+            poll: Some(crate::shell::poll),
+            ..rune::AppSpec::new(
+                "Folio",
+                (1080.0, 720.0),
+                crate::shell::initial_state,
+                crate::shell::view,
+            )
+        };
+        let mut rt = rune::App::new(spec)
+            .with_state(state)
+            .headless_runtime((1080.0, 720.0), rune::Env::new(false, 1.0));
+        for _ in 0..5 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt
+    }
+
+    fn page_text(path: &Path, page: i32) -> String {
+        with_pdfium(|pdfium| {
+            let doc = pdfium.load_pdf_from_file(path, None)?;
+            let page = doc.pages().get(page)?;
+            Ok(page.text()?.all())
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn signing_works_away_from_the_first_page() {
+        let mut state = open_pdf_state(&fixture("Contractor Agreement.pdf"));
+        state.pdf.pending_scroll = Some(2);
+        let mut rt = shell_runtime(state);
+        assert_eq!(rt.state.pdf.current_page, 3);
+
+        click_key(&mut rt, "forms-sign");
+        let (px, py) = rt.find("signature-pad").expect("the pad opens on any page");
+        assert!((0.0..720.0).contains(&py), "the pad is on screen, not at {py}");
+        for x in [px - 60.0, px + 20.0] {
+            rt.pointer_down(x, py);
+            rt.pointer_move(x + 40.0, py + 20.0);
+            rt.pointer_up(x + 40.0, py + 20.0);
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.forms.pad_strokes.len(), 2, "a second stroke keeps the first");
+        click_key(&mut rt, "signature-use");
+        click_key(&mut rt, "forms-sign-layer-2");
+        assert_eq!(inner_ref(&rt.state).placements[0].page, 2);
+    }
+
+    #[test]
+    fn added_text_moves_and_reaches_saved_and_flattened_files() {
+        let path = fixture_copy("free-text.pdf");
+        let mut rt = shell_runtime(open_pdf_state(&path));
+        assert!(rt.find("forms-save").is_none(), "nothing to save yet");
+        click_key(&mut rt, "forms-add-text");
+        click_key(&mut rt, "forms-text-layer-0");
+        rt.key(KeyEvent::from(Key::Text("Approved".into())));
+        rt.key(KeyEvent::from(Key::Enter));
+        rt.frame(1.0 / 60.0);
+
+        let (id, x, y) = {
+            let inner = inner_ref(&rt.state);
+            let item = &inner.free_texts[0];
+            (item.id, item.x, item.y)
+        };
+        let key = format!("free-text-{id}");
+        let (cx, cy) = rt.find(&key).expect("Enter finishes editing");
+        rt.pointer_down(cx, cy);
+        rt.pointer_move(cx + 30.0, cy - 50.0);
+        rt.pointer_up(cx + 30.0, cy - 50.0);
+        rt.frame(1.0 / 60.0);
+        {
+            let item = &inner_ref(&rt.state).free_texts[0];
+            let zoom = rt.state.pdf.zoom;
+            assert!((item.x - x - 30.0 / zoom).abs() < 0.5, "{} -> {}", x, item.x);
+            assert!((item.y - y + 50.0 / zoom).abs() < 0.5, "{} -> {}", y, item.y);
+        }
+        click_key(&mut rt, &key);
+        assert!(rt.find(&format!("free-text-input-{id}")).is_some(), "a click edits");
+
+        rt.key(KeyEvent { key: Key::Command('s'), mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("forms-save").is_none(), "everything is saved");
+        assert_eq!(page_text(&path, 0).matches("Approved").count(), 1);
+
+        // Text stays movable after a save, and saving again does not leave a second copy.
+        inner_mut(&mut rt.state).free_texts[0].x += 10.0;
+        save_in_place(&mut rt.state).unwrap();
+        assert_eq!(page_text(&path, 0).matches("Approved").count(), 1);
+        let flat = path.with_file_name("free-text-flat.pdf");
+        export_flattened_to(&mut rt.state, &flat).unwrap();
+        assert_eq!(page_text(&flat, 0).matches("Approved").count(), 1);
     }
 
     #[test]

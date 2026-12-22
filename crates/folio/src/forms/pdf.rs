@@ -550,7 +550,7 @@ fn set_centered_text_appearance(doc: &mut Document, id: ObjectId, value: &str) -
     true
 }
 
-fn patch_form_values(bytes: &[u8], fields: &[Field]) -> Result<Vec<u8>, String> {
+pub(crate) fn patch_form_values(bytes: &[u8], fields: &[Field]) -> Result<Vec<u8>, String> {
     let mut doc = Document::load_mem(bytes).map_err(|e| format!("could not parse PDF: {e}"))?;
     let mut by_name: HashMap<String, ObjectId> = HashMap::new();
     for (id, object) in &doc.objects {
@@ -807,24 +807,21 @@ fn stamp_page_objects(
             .ok();
 
         for page_index in 0..page_count {
-            let page_h = page_sizes[page_index as usize].1;
+            let index = page_index as usize;
+            if !(free_texts.iter().any(|f| f.page == index)
+                || placements.iter().any(|p| p.page == index)
+                || flatten && fields.iter().any(|f| f.page == index))
+            {
+                continue;
+            }
+            let page_h = page_sizes[index].1;
             let mut page = doc.pages_mut().get(page_index)?;
 
-            if !flatten {
-                for free in free_texts.iter().filter(|f| f.page == page_index as usize) {
-                    let text = free.edit.text.trim_end();
-                    if text.trim().is_empty() {
-                        continue;
-                    }
-                    let baseline_top = free.y + free.size * 0.86;
-                    let mut object = page.objects_mut().create_text_object(
-                        PdfPoints::new(free.x),
-                        PdfPoints::new(page_h - baseline_top),
-                        text,
-                        helv,
-                        PdfPoints::new(free.size),
-                    )?;
-                    object.set_fill_color(PdfColor::BLACK)?;
+            for free in free_texts.iter().filter(|f| f.page == page_index as usize) {
+                let text = free.edit.text.trim_end();
+                if !text.trim().is_empty() {
+                    let rect = Rect { x: free.x, y: free.y, w: 0.0, h: free.height() };
+                    stamp_text(&mut page, page_h, rect, text, helv, free.size)?;
                 }
             }
 
@@ -891,6 +888,15 @@ fn stamp_page_objects(
                             PdfPoints::new(size),
                         )?;
                         object.set_fill_color(PdfColor::BLACK)?;
+                    }
+                    SignatureKind::Photo(image) => {
+                        page.objects_mut().create_image_object(
+                            PdfPoints::new(placement.x),
+                            PdfPoints::new(page_h - (placement.y + placement.h)),
+                            &image::DynamicImage::ImageRgba8(image.ink.clone()),
+                            Some(PdfPoints::new(placement.w)),
+                            Some(PdfPoints::new(placement.h)),
+                        )?;
                     }
                 }
             }

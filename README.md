@@ -16,8 +16,8 @@ into Applications. To make it your default, select a supported file in Finder, p
   (`⌘,`), with light, dark and system appearance; layout and appearance persist in Rune prefs
 - **PDF viewer** with off-thread PDFium page rendering, virtualized scrolling, zoom, fit width,
   thumbnails, text selection and search (`⌘F`, `⌘G`)
-- **PDF forms and signing**: fill real AcroForm fields, add free text, draw or type signatures
-  saved for reuse, save in place (`⌘S`), Save As (`⇧⌘S`), and export flattened copies (`⇧⌘E`)
+- **PDF forms and signing**: fill real AcroForm fields, add and move free text, draw or type
+  signatures or take them from a photo (JPEG, PNG, HEIC), keep them for reuse, save in place (`⌘S`), Save As (`⇧⌘S`), and export flattened copies (`⇧⌘E`)
 - **Markdown** rich reading (headings, GFM tables, code, Mermaid diagrams, LaTeX maths, task
   lists, relative images) with a syntax-highlighted source editor (`⌘E`), live split preview
   (`⇧⌘E`), saving (`⌘S`) and reload on external changes
@@ -131,7 +131,7 @@ The workspace root holds the pinned Rune dependency and `[patch.crates-io]` entr
 | Shared | `crates/folio/src/shared/` | `AppState`, `OpenDocument`, `Layout`, `ThemeMode`, design tokens matching the mockup, icons, shared UI helpers, PDFium loader |
 | 1 | `crates/folio/src/shell/` | Window chrome, floating bar, three layouts, Settings, themes, recents, Open dialog, drag and drop, `App::on_open_files` routing, command palette |
 | 2 | `crates/folio/src/pdf/` | PDF viewer: off-thread PDFium rendering, virtualized pages, zoom, thumbnails, text selection and search |
-| 3 | `crates/folio/src/forms/` | PDF forms and signing: AcroForm fields, free text, drawn/typed signatures, save, Save As, flattened export |
+| 3 | `crates/folio/src/forms/` | PDF forms and signing: AcroForm fields, free text, drawn/typed/photo signatures, save, Save As, flattened export |
 | 4 | `crates/folio/src/markdown/` | Markdown read view (rune-kit markdown/mermaid/math) and edit view (rune-kit code editor), save, outline |
 | 5 | `crates/folio/src/agent/` | Agent panel: `claude -p` / `codex exec`, streaming, JSON form/Markdown edits, one-step Undo |
 

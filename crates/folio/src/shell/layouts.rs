@@ -42,6 +42,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if s.shell.drop_hovering {
         root = root.child(drop_overlay(t));
     }
+    if let Some(overlay) = crate::forms::window_overlay(s) {
+        root = root.child(overlay);
+    }
     if let Some(notice) = &s.shell.notice {
         root = root.child(notice_bar(notice, t));
     }

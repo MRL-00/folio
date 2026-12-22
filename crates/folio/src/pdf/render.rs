@@ -226,9 +226,10 @@ pub(super) fn spawn_batch(state: &mut PdfState, tasks: Vec<RenderTask>) {
     }
     let Some(path) = state.path.clone() else { return; };
     let shared = Arc::clone(&state.shared);
+    let drawn = state.drawn.clone();
     let keys: Vec<CacheKey> = tasks.iter().map(|task| task.key).collect();
     let name = "folio pdf render";
-    if rune::task::spawn(name, move || render_batch(path, tasks, shared)).is_err() {
+    if rune::task::spawn(name, move || render_batch(path, drawn, tasks, shared)).is_err() {
         let mut pending = state.shared.pending.lock().unwrap_or_else(|e| e.into_inner());
         for key in keys {
             pending.remove(&key);
@@ -236,7 +237,12 @@ pub(super) fn spawn_batch(state: &mut PdfState, tasks: Vec<RenderTask>) {
     }
 }
 
-fn render_batch(path: PathBuf, tasks: Vec<RenderTask>, shared: Arc<super::RenderShared>) {
+fn render_batch(
+    path: PathBuf,
+    drawn: Option<Arc<Vec<u8>>>,
+    tasks: Vec<RenderTask>,
+    shared: Arc<super::RenderShared>,
+) {
     let mut wanted_count = 0;
     {
         let wanted = shared.wanted.lock().unwrap_or_else(|e| e.into_inner());
@@ -256,7 +262,10 @@ fn render_batch(path: PathBuf, tasks: Vec<RenderTask>, shared: Arc<super::Render
 
     let mut delivered = vec![false; tasks.len()];
     let result = with_pdfium(|pdfium| {
-        let document = pdfium.load_pdf_from_file(&path, None)?;
+        let document = match &drawn {
+            Some(bytes) => pdfium.load_pdf_from_byte_slice(bytes, None)?,
+            None => pdfium.load_pdf_from_file(&path, None)?,
+        };
         for (index, task) in tasks.iter().enumerate() {
             let wanted = {
                 let wanted = shared.wanted.lock().unwrap_or_else(|e| e.into_inner());
