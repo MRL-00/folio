@@ -13,7 +13,7 @@ use super::model::{FieldKind, Rect, SignatureKind};
 use super::{
     DragKind, Inner, PAD_H, PAD_W, PadMode, Tool, choose_saved_signature, close_pad,
     delete_free_text, drag_free_text, drag_to, end_drag, export_dialog, finish_free_text,
-    inner_mut, inner_ref, photo_dialog, place_free_text, place_signature, remove_signature,
+    inner_mut, inner_view, photo_dialog, place_free_text, place_signature, remove_signature,
     save_as_dialog, save_drawn_signature, save_in_place, save_photo_signature,
     save_typed_signature, select_option, start_drag, toggle_checkbox,
 };
@@ -101,7 +101,7 @@ pub fn tools(s: &AppState) -> El {
                 .help("Draw or type a signature, or reuse a saved one")
                 .on_press(super::toggle_signature),
         )
-        .children(inner_ref(s).has_unsaved_edits().then(|| {
+        .children(inner_view(s).has_unsaved_edits().then(|| {
             tool_button("forms-save", &SAVE_ICON, "Save", false, t)
                 .help("Save in place (⌘S)")
                 .on_press(save_pressed)
@@ -188,7 +188,7 @@ pub fn page_overlay(
     let (page_w, page_h) = page_size_pt;
     let view_w = page_w * scale;
     let view_h = page_h * scale;
-    let inner = inner_ref(state);
+    let inner = inner_view(state);
 
     let mut root = el()
         .key(format!("forms-overlay-{page_index}"))
@@ -744,7 +744,7 @@ pub fn window_overlay(s: &AppState) -> Option<El> {
                 .h_full()
                 .fill(t.scrim)
                 .center()
-                .child(signature_pad(s, &inner_ref(s), t)),
+                .child(signature_pad(s, &inner_view(s), t)),
         );
     }
     let placing = s.forms.placing_signature.is_some();

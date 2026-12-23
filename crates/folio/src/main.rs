@@ -172,7 +172,9 @@ fn main() {
             .color_scheme(ColorScheme::System)
             .window_options(rune::WindowOptions::default().transparent(true))
             .on_open_files(shell::on_open_files)
-            .settle_ready(std::time::Duration::from_secs(12), pdf::settle_ready),
+            .settle_ready(std::time::Duration::from_secs(12), |s| {
+                pdf::settle_ready(s) && forms::settle_ready(s)
+            }),
     );
     app.run();
 }

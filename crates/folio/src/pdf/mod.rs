@@ -14,6 +14,7 @@ use rune::{Pixels, PositionedText, TextEdit, Tx};
 
 use crate::shared::{AppState, OpenDocument};
 
+pub(crate) use render::wake;
 pub use render::setup;
 pub use view::{
     pill_controls, scene_dark, scene_dark_zoom_150, scene_scrolled, scene_search,
@@ -464,8 +465,53 @@ pub(super) fn desired_keys(pdf: &PdfState) -> Vec<(CacheKey, usize, bool)> {
     keys
 }
 
+/// The page after the visible ones, then the page before, so turning a page shows it at once.
+/// Empty when they would not fit in the cache beside the visible pages.
+fn neighbour_keys(pdf: &PdfState) -> Vec<(CacheKey, usize, bool)> {
+    let scale = pdf.page_scale();
+    let visible = &pdf.visible_pages;
+    if visible.is_empty() {
+        return Vec::new();
+    }
+    let neighbours: Vec<usize> = [Some(visible.end), visible.start.checked_sub(1)]
+        .into_iter()
+        .flatten()
+        .filter(|page| *page < pdf.pages.len())
+        .collect();
+    let bytes: usize = visible
+        .clone()
+        .chain(neighbours.iter().copied())
+        .filter_map(|page| pdf.pages.get(page))
+        .map(|size| {
+            let (w, h) = render::page_pixel_size(size, render::render_scale(scale));
+            w as usize * h as usize * 4
+        })
+        .sum();
+    if bytes > render::CACHE_BUDGET_BYTES * 3 / 4 {
+        return Vec::new();
+    }
+    neighbours
+        .into_iter()
+        .map(|page| (CacheKey::Page { page, scale }, page, false))
+        .collect()
+}
+
 pub(super) fn request_visible_pages(state: &mut AppState) {
-    let desired = desired_keys(&state.pdf);
+    let mut desired = desired_keys(&state.pdf);
+    for (key, _, _) in &desired {
+        state.pdf.cache.touch(key);
+    }
+    // One neighbour at a time, and only once everything visible is drawn, so a page the reader
+    // scrolls to never waits behind more than one of them.
+    if desired.iter().all(|(key, _, _)| state.pdf.cache.has_or_failed(key)) {
+        let neighbours = neighbour_keys(&state.pdf);
+        for (key, _, _) in &neighbours {
+            state.pdf.cache.touch(key);
+        }
+        desired.extend(
+            neighbours.into_iter().find(|(key, _, _)| !state.pdf.cache.has_or_failed(key)),
+        );
+    }
     {
         let mut wanted = state.pdf.shared.wanted.lock().unwrap_or_else(|e| e.into_inner());
         wanted.clear();
@@ -500,9 +546,6 @@ pub(super) fn request_visible_pages(state: &mut AppState) {
             pending.insert(key);
             tasks.push(RenderTask { key, page, px_w, px_h });
         }
-    }
-    for (key, _, _) in desired_keys(&state.pdf) {
-        state.pdf.cache.touch(&key);
     }
     if !tasks.is_empty() {
         render::spawn_batch(&mut state.pdf, tasks);

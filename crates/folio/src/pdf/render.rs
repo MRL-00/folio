@@ -11,22 +11,24 @@ use rune::{Pixels, PositionedText, Waker};
 use super::{
     CacheKey, PageContent, PageSize, PdfState, RenderResult, RenderTask, RenderedImage, TextResult,
 };
-use crate::shared::pdfium::with_pdfium;
+use crate::shared::pdfium::{pdfium_wanted, with_pdfium, with_pdfium_background};
 
 /// The decoded RGBA budget for page and thumbnail images, counted in pixel bytes.
 pub(super) const CACHE_BUDGET_BYTES: usize = 96 * 1024 * 1024;
 const MAX_PAGE_PIXELS: f32 = 4096.0;
-/// Extract text a few pages per PDFium lock acquisition so visible page renders can interleave.
-const TEXT_CHUNK_PAGES: usize = 32;
 
 static PDFIUM_WAKER: OnceLock<Mutex<Option<Waker>>> = OnceLock::new();
 
 pub fn setup(_state: &mut crate::shared::AppState, waker: Waker) {
     let cell = PDFIUM_WAKER.get_or_init(|| Mutex::new(None));
     *cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(waker);
+    // Load the PDFium library now rather than in the frame that opens the first PDF.
+    let _ = rune::task::spawn("folio pdfium load", || {
+        let _ = with_pdfium_background(|_| Ok(()));
+    });
 }
 
-pub(super) fn wake() {
+pub(crate) fn wake() {
     if let Some(waker) = PDFIUM_WAKER
         .get_or_init(|| Mutex::new(None))
         .lock()
@@ -94,12 +96,14 @@ fn extract_text_worker(
         if shared.revision.load(Ordering::Acquire) != revision {
             return;
         }
-        let end = (start + TEXT_CHUNK_PAGES).min(count);
-        let chunk = with_pdfium(|pdfium| {
+        let chunk = with_pdfium_background(|pdfium| {
             let document = pdfium.load_pdf_from_file(&path, None)?;
-            let mut chunk = Vec::with_capacity(end - start);
+            let mut chunk = Vec::new();
             let mut cancelled = false;
-            for index in start..end {
+            for index in start..count {
+                if !chunk.is_empty() && pdfium_wanted() {
+                    break;
+                }
                 if shared.revision.load(Ordering::Acquire) != revision {
                     cancelled = true;
                     break;
@@ -114,8 +118,8 @@ fn extract_text_worker(
         match chunk {
             Ok((_, true)) => return,
             Ok((chunk, false)) => {
+                start += chunk.len();
                 texts.extend(chunk);
-                start = end;
             }
             Err(message) => {
                 shared

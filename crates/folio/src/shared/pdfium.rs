@@ -4,7 +4,9 @@
 //! stages `third_party/pdfium/lib/libpdfium.dylib` into `Contents/Resources/libpdfium.dylib`.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use pdfium_render::prelude::{Pdfium, PdfiumError};
 
@@ -86,12 +88,45 @@ fn init_pdfium() -> Result<Pdfium, String> {
 }
 
 static PDFIUM: OnceLock<Mutex<Result<Pdfium, String>>> = OnceLock::new();
+/// Callers of [`with_pdfium`] still waiting for the lock.
+static WAITING: AtomicUsize = AtomicUsize::new(0);
 
 /// Run a closure with Folio's single Pdfium instance. Pdfium itself is not re-entrant, so
 /// callers borrow it through this helper rather than holding a raw handle.
 pub fn with_pdfium<T>(f: impl FnOnce(&Pdfium) -> Result<T, PdfiumError>) -> Result<T, String> {
+    WAITING.fetch_add(1, Ordering::AcqRel);
+    run_locked(f, || {
+        WAITING.fetch_sub(1, Ordering::AcqRel);
+    })
+}
+
+/// [`with_pdfium`] for long work nobody is waiting on, such as reading a whole document's text.
+/// It lets every [`with_pdfium`] caller go first. The closure should check [`pdfium_wanted`]
+/// between pages and return early, then come back for the rest.
+pub fn with_pdfium_background<T>(
+    f: impl FnOnce(&Pdfium) -> Result<T, PdfiumError>,
+) -> Result<T, String> {
+    // The system lock is unfair: without this wait, a worker that releases and retakes it in a
+    // loop can keep a page render out for seconds.
+    while pdfium_wanted() {
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    run_locked(f, || {})
+}
+
+/// Whether a [`with_pdfium`] caller is waiting, so background work should give up the lock.
+pub fn pdfium_wanted() -> bool {
+    WAITING.load(Ordering::Acquire) > 0
+}
+
+fn run_locked<T>(
+    f: impl FnOnce(&Pdfium) -> Result<T, PdfiumError>,
+    acquired: impl FnOnce(),
+) -> Result<T, String> {
     let cell = PDFIUM.get_or_init(|| Mutex::new(init_pdfium()));
-    let guard = cell.lock().map_err(|e| format!("PDFium lock poisoned: {e}"))?;
+    let guard = cell.lock();
+    acquired();
+    let guard = guard.map_err(|e| format!("PDFium lock poisoned: {e}"))?;
     match &*guard {
         Ok(pdfium) => f(pdfium).map_err(|e| format!("PDFium error: {e}")),
         Err(message) => Err(message.clone()),

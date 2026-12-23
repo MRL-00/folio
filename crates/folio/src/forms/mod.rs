@@ -10,6 +10,7 @@ mod ui;
 
 use std::cell::{Ref, RefCell};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use rune::prefs::Prefs;
 use rune::{FileDialogOptions, Key, KeyEvent, TextEdit, Tx};
@@ -69,11 +70,46 @@ pub(crate) struct Inner {
     pub undo: Vec<Vec<(String, String)>>,
     pub next_id: u64,
     pub load_error: Option<String>,
+    /// The document being read off the UI thread, until [`Inner::finish_load`] takes it.
+    loading: Option<Receiver<LoadResult>>,
     /// [`Inner::edits`] as last written to disk, or as opened.
     pub saved_edits: String,
 }
 
+type LoadResult = Result<(Vec<u8>, pdf::LoadedPdf), String>;
+
+fn load_document(path: &Path) -> LoadResult {
+    let bytes = pdf::read_file(path)?;
+    let loaded = pdf::load_pdf(&bytes)?;
+    Ok((bytes, loaded))
+}
+
 impl Inner {
+    /// Take the loaded document if it is ready, or wait for it. Returns whether it arrived.
+    fn finish_load(&mut self, wait: bool) -> bool {
+        let Some(loading) = &self.loading else { return false };
+        let result = if wait {
+            loading.recv().map_err(|_| TryRecvError::Disconnected)
+        } else {
+            loading.try_recv()
+        };
+        match result {
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => {
+                self.load_error = Some("the PDF could not be read".to_owned());
+            }
+            Ok(Err(message)) => self.load_error = Some(message),
+            Ok(Ok((bytes, loaded))) => {
+                self.original = bytes;
+                self.page_sizes = loaded.page_sizes;
+                self.fields = loaded.fields;
+                self.saved_edits = self.edits();
+            }
+        }
+        self.loading = None;
+        true
+    }
+
     fn new(signatures: Vec<Signature>) -> Self {
         Self {
             doc_path: None,
@@ -86,6 +122,7 @@ impl Inner {
             undo: Vec::new(),
             next_id: 1,
             load_error: None,
+            loading: None,
             saved_edits: String::new(),
         }
     }
@@ -189,18 +226,22 @@ fn sync_inner(inner: &mut Inner, path: Option<&Path>) {
     let Some(path) = path else {
         return;
     };
-    match pdf::read_file(path) {
-        Ok(bytes) => match pdf::load_pdf(&bytes) {
-            Ok(loaded) => {
-                inner.original = bytes;
-                inner.page_sizes = loaded.page_sizes;
-                inner.fields = loaded.fields;
-                inner.saved_edits = inner.edits();
-            }
-            Err(message) => inner.load_error = Some(message),
-        },
-        Err(message) => inner.load_error = Some(message),
-    }
+    let (tx, rx) = channel();
+    let file = path.to_path_buf();
+    // When the thread cannot start, `tx` drops with it and `finish_load` reports the failure.
+    let _ = rune::task::spawn("folio forms load", move || {
+        let _ = tx.send(load_document(&file));
+        crate::pdf::wake();
+    });
+    inner.loading = Some(rx);
+}
+
+/// The open document's forms and signing state for drawing. Form fields are missing until the
+/// background load lands; [`inner_ref`] and [`inner_mut`] wait for it instead.
+pub(crate) fn inner_view(state: &AppState) -> Ref<'_, Inner> {
+    let path = pdf_doc_path(state);
+    sync_inner(&mut state.forms.inner.borrow_mut(), path.as_deref());
+    state.forms.inner.borrow()
 }
 
 pub(crate) fn inner_ref(state: &AppState) -> Ref<'_, Inner> {
@@ -208,14 +249,26 @@ pub(crate) fn inner_ref(state: &AppState) -> Ref<'_, Inner> {
     {
         let mut inner = state.forms.inner.borrow_mut();
         sync_inner(&mut inner, path.as_deref());
+        inner.finish_load(true);
     }
     state.forms.inner.borrow()
+}
+
+/// Shell `poll` registration: shows the form fields once they have loaded.
+pub fn poll(state: &mut AppState) -> bool {
+    state.forms.inner.get_mut().finish_load(false)
+}
+
+/// Whether the open document's form fields have loaded, for `--settle`.
+pub fn settle_ready(state: &AppState) -> bool {
+    state.forms.inner.borrow().loading.is_none()
 }
 
 pub(crate) fn inner_mut(state: &mut AppState) -> &mut Inner {
     let path = pdf_doc_path(state);
     let inner = state.forms.inner.get_mut();
     sync_inner(inner, path.as_deref());
+    inner.finish_load(true);
     inner
 }
 
@@ -1035,6 +1088,7 @@ mod tests {
         let mut state = AppState::default();
         let doc = OpenDocument::from_path(path).unwrap();
         crate::shell::present_document(&mut state, doc, false);
+        drop(inner_ref(&state));
         state
     }
 
@@ -1722,6 +1776,32 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(flat.is_file());
         assert_eq!(field_count(&flat), 0);
+    }
+
+    #[test]
+    fn drawing_an_opened_pdf_does_not_wait_for_its_form_fields() {
+        let path = fixture_copy("load-async.pdf");
+        let mut state = AppState::default();
+        crate::shell::present_document(&mut state, OpenDocument::from_path(&path).unwrap(), false);
+        let (held, is_held) = channel();
+        let (drawn, is_drawn) = channel();
+        let busy = std::thread::spawn(move || {
+            with_pdfium(|_| {
+                held.send(()).unwrap();
+                Ok(is_drawn.recv_timeout(std::time::Duration::from_secs(5)).is_ok())
+            })
+        });
+        is_held.recv().unwrap();
+        let mut rt =
+            rune::Runtime::new(state, test_view, (1080.0, 720.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("field-full_name").is_none());
+        let _ = drawn.send(());
+        assert!(busy.join().unwrap().unwrap(), "the first frame waited for PDFium");
+
+        drop(inner_ref(&rt.state));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("field-full_name").is_some());
     }
 
     #[test]

@@ -7,7 +7,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId, StringFormat};
 use pdfium_render::prelude::*;
 use rune::TextEdit;
 
-use crate::shared::pdfium::with_pdfium;
+use crate::shared::pdfium::{pdfium_wanted, with_pdfium, with_pdfium_background};
 
 use super::model::{Field, FieldKind, FreeText, Placement, Rect, SignatureKind, humanize_name};
 
@@ -222,175 +222,194 @@ fn read_meta(bytes: &[u8]) -> Meta {
 }
 
 pub(crate) fn load_pdf(bytes: &[u8]) -> Result<LoadedPdf, String> {
+    let (page_sizes, has_form) = with_pdfium_background(|pdfium| {
+        let doc = pdfium.load_pdf_from_byte_slice(bytes, None)?;
+        let mut sizes = Vec::new();
+        for index in 0..doc.pages().len() {
+            let size = doc.pages().page_size(index)?;
+            sizes.push((size.width().value, size.height().value));
+        }
+        Ok((sizes, doc.form().is_some()))
+    })
+    .map_err(|message| format!("could not read form fields: {message}"))?;
+    // Finding widgets means parsing every page, so skip it for a document without a form.
+    if !has_form {
+        return Ok(LoadedPdf { page_sizes, fields: Vec::new() });
+    }
+
     let meta = read_meta(bytes);
-    let mut page_sizes = Vec::new();
     let mut raw_fields: Vec<Field> = Vec::new();
     let mut raw_pdf_rects: Vec<Vec<[f32; 4]>> = Vec::new();
     let mut radio_indices: HashMap<String, usize> = HashMap::new();
 
-    with_pdfium(|pdfium| {
-        let doc = pdfium.load_pdf_from_byte_vec(bytes.to_vec(), None)?;
-        for (page_index, page) in doc.pages().iter().enumerate() {
-            let page_w = page.width().value;
-            let page_h = page.height().value;
-            page_sizes.push((page_w, page_h));
-            for annotation in page.annotations().iter() {
-                let Some(form_field) = annotation.as_form_field() else {
-                    continue;
-                };
-                let name = form_field.name().unwrap_or_default();
-                if name.trim().is_empty() {
-                    continue;
+    let mut next = 0;
+    while next < page_sizes.len() {
+        next = with_pdfium_background(|pdfium| {
+            let doc = pdfium.load_pdf_from_byte_slice(bytes, None)?;
+            for page_index in next..page_sizes.len() {
+                if page_index > next && pdfium_wanted() {
+                    return Ok(page_index);
                 }
-                let bounds = annotation.bounds()?;
-                let pdf_rect = [
-                    bounds.left().value,
-                    bounds.bottom().value,
-                    bounds.right().value,
-                    bounds.top().value,
-                ];
-                let rect = Rect {
-                    x: bounds.left().value,
-                    y: page_h - bounds.top().value,
-                    w: (bounds.right().value - bounds.left().value).max(1.0),
-                    h: (bounds.top().value - bounds.bottom().value).max(1.0),
-                };
-                let label = meta
-                    .labels
-                    .get(&name)
-                    .cloned()
-                    .unwrap_or_else(|| humanize_name(&name));
-                match form_field.field_type() {
-                    PdfFormFieldType::Text => {
-                        let value = form_field
-                            .as_text_field()
-                            .and_then(|field| field.value())
-                            .or_else(|| meta.values.get(&name).cloned())
-                            .unwrap_or_default();
-                        raw_fields.push(Field {
-                            name,
-                            kind: FieldKind::Text,
-                            label,
-                            page: page_index,
-                            widgets: vec![rect],
-                            value: String::new(),
-                            options: Vec::new(),
-                            editable: false,
-                            edit: TextEdit::new(value),
-                        });
-                        raw_pdf_rects.push(vec![pdf_rect]);
+                let page = doc.pages().get(page_index as i32)?;
+                let page_h = page.height().value;
+                for annotation in page.annotations().iter() {
+                    let Some(form_field) = annotation.as_form_field() else {
+                        continue;
+                    };
+                    let name = form_field.name().unwrap_or_default();
+                    if name.trim().is_empty() {
+                        continue;
                     }
-                    PdfFormFieldType::Checkbox => {
-                        let checked = form_field
-                            .as_checkbox_field()
-                            .and_then(|field| field.is_checked().ok())
-                            .unwrap_or_else(|| {
-                                meta.checkbox_selected.get(&name).copied().unwrap_or(false)
-                            });
-                        raw_fields.push(Field {
-                            name,
-                            kind: FieldKind::Checkbox,
-                            label,
-                            page: page_index,
-                            widgets: vec![rect],
-                            value: if checked {
-                                "true".into()
-                            } else {
-                                "false".into()
-                            },
-                            options: Vec::new(),
-                            editable: false,
-                            edit: TextEdit::default(),
-                        });
-                        raw_pdf_rects.push(vec![pdf_rect]);
-                    }
-                    PdfFormFieldType::ComboBox | PdfFormFieldType::ListBox => {
-                        let (options, value, editable) =
-                            if let Some(combo) = form_field.as_combo_box_field() {
-                                let options: Vec<String> = combo
-                                    .options()
-                                    .iter()
-                                    .filter_map(|option| option.label().cloned())
-                                    .collect();
-                                (
-                                    options,
-                                    combo
-                                        .value()
-                                        .or_else(|| meta.values.get(&name).cloned())
-                                        .unwrap_or_default(),
-                                    combo.has_editable_text_box(),
-                                )
-                            } else if let Some(list) = form_field.as_list_box_field() {
-                                let options: Vec<String> = list
-                                    .options()
-                                    .iter()
-                                    .filter_map(|option| option.label().cloned())
-                                    .collect();
-                                (
-                                    options,
-                                    list.value()
-                                        .or_else(|| meta.values.get(&name).cloned())
-                                        .unwrap_or_default(),
-                                    false,
-                                )
-                            } else {
-                                (Vec::new(), String::new(), false)
-                            };
-                        raw_fields.push(Field {
-                            name,
-                            kind: FieldKind::Dropdown,
-                            label,
-                            page: page_index,
-                            widgets: vec![rect],
-                            value,
-                            options,
-                            editable,
-                            edit: TextEdit::default(),
-                        });
-                        raw_pdf_rects.push(vec![pdf_rect]);
-                    }
-                    PdfFormFieldType::RadioButton => {
-                        let selected = form_field
-                            .as_radio_button_field()
-                            .and_then(|field| field.group_value())
-                            .filter(|value| !value.is_empty() && value != "Off")
-                            .or_else(|| {
-                                meta.radio_selected
-                                    .get(&name)
-                                    .cloned()
-                                    .filter(|v| !v.is_empty() && v != "Off")
-                            })
-                            .unwrap_or_default();
-                        if let Some(&index) = radio_indices.get(&name) {
-                            raw_fields[index].widgets.push(rect);
-                            raw_pdf_rects[index].push(pdf_rect);
-                            if raw_fields[index].value.is_empty() && !selected.is_empty() {
-                                raw_fields[index].value = selected;
-                            }
-                        } else {
-                            let index = raw_fields.len();
-                            radio_indices.insert(name.clone(), index);
+                    let bounds = annotation.bounds()?;
+                    let pdf_rect = [
+                        bounds.left().value,
+                        bounds.bottom().value,
+                        bounds.right().value,
+                        bounds.top().value,
+                    ];
+                    let rect = Rect {
+                        x: bounds.left().value,
+                        y: page_h - bounds.top().value,
+                        w: (bounds.right().value - bounds.left().value).max(1.0),
+                        h: (bounds.top().value - bounds.bottom().value).max(1.0),
+                    };
+                    let label = meta
+                        .labels
+                        .get(&name)
+                        .cloned()
+                        .unwrap_or_else(|| humanize_name(&name));
+                    match form_field.field_type() {
+                        PdfFormFieldType::Text => {
+                            let value = form_field
+                                .as_text_field()
+                                .and_then(|field| field.value())
+                                .or_else(|| meta.values.get(&name).cloned())
+                                .unwrap_or_default();
                             raw_fields.push(Field {
                                 name,
-                                kind: FieldKind::Radio,
+                                kind: FieldKind::Text,
                                 label,
                                 page: page_index,
                                 widgets: vec![rect],
-                                value: selected,
+                                value: String::new(),
+                                options: Vec::new(),
+                                editable: false,
+                                edit: TextEdit::new(value),
+                            });
+                            raw_pdf_rects.push(vec![pdf_rect]);
+                        }
+                        PdfFormFieldType::Checkbox => {
+                            let checked = form_field
+                                .as_checkbox_field()
+                                .and_then(|field| field.is_checked().ok())
+                                .unwrap_or_else(|| {
+                                    meta.checkbox_selected.get(&name).copied().unwrap_or(false)
+                                });
+                            raw_fields.push(Field {
+                                name,
+                                kind: FieldKind::Checkbox,
+                                label,
+                                page: page_index,
+                                widgets: vec![rect],
+                                value: if checked {
+                                    "true".into()
+                                } else {
+                                    "false".into()
+                                },
                                 options: Vec::new(),
                                 editable: false,
                                 edit: TextEdit::default(),
                             });
                             raw_pdf_rects.push(vec![pdf_rect]);
                         }
+                        PdfFormFieldType::ComboBox | PdfFormFieldType::ListBox => {
+                            let (options, value, editable) =
+                                if let Some(combo) = form_field.as_combo_box_field() {
+                                    let options: Vec<String> = combo
+                                        .options()
+                                        .iter()
+                                        .filter_map(|option| option.label().cloned())
+                                        .collect();
+                                    (
+                                        options,
+                                        combo
+                                            .value()
+                                            .or_else(|| meta.values.get(&name).cloned())
+                                            .unwrap_or_default(),
+                                        combo.has_editable_text_box(),
+                                    )
+                                } else if let Some(list) = form_field.as_list_box_field() {
+                                    let options: Vec<String> = list
+                                        .options()
+                                        .iter()
+                                        .filter_map(|option| option.label().cloned())
+                                        .collect();
+                                    (
+                                        options,
+                                        list.value()
+                                            .or_else(|| meta.values.get(&name).cloned())
+                                            .unwrap_or_default(),
+                                        false,
+                                    )
+                                } else {
+                                    (Vec::new(), String::new(), false)
+                                };
+                            raw_fields.push(Field {
+                                name,
+                                kind: FieldKind::Dropdown,
+                                label,
+                                page: page_index,
+                                widgets: vec![rect],
+                                value,
+                                options,
+                                editable,
+                                edit: TextEdit::default(),
+                            });
+                            raw_pdf_rects.push(vec![pdf_rect]);
+                        }
+                        PdfFormFieldType::RadioButton => {
+                            let selected = form_field
+                                .as_radio_button_field()
+                                .and_then(|field| field.group_value())
+                                .filter(|value| !value.is_empty() && value != "Off")
+                                .or_else(|| {
+                                    meta.radio_selected
+                                        .get(&name)
+                                        .cloned()
+                                        .filter(|v| !v.is_empty() && v != "Off")
+                                })
+                                .unwrap_or_default();
+                            if let Some(&index) = radio_indices.get(&name) {
+                                raw_fields[index].widgets.push(rect);
+                                raw_pdf_rects[index].push(pdf_rect);
+                                if raw_fields[index].value.is_empty() && !selected.is_empty() {
+                                    raw_fields[index].value = selected;
+                                }
+                            } else {
+                                let index = raw_fields.len();
+                                radio_indices.insert(name.clone(), index);
+                                raw_fields.push(Field {
+                                    name,
+                                    kind: FieldKind::Radio,
+                                    label,
+                                    page: page_index,
+                                    widgets: vec![rect],
+                                    value: selected,
+                                    options: Vec::new(),
+                                    editable: false,
+                                    edit: TextEdit::default(),
+                                });
+                                raw_pdf_rects.push(vec![pdf_rect]);
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
-        }
-        Ok(())
-    })
-    .map_err(|message| format!("could not read form fields: {message}"))?;
+            Ok(page_sizes.len())
+        })
+        .map_err(|message| format!("could not read form fields: {message}"))?;
+    }
 
     for (field_index, field) in raw_fields.iter_mut().enumerate() {
         if field.kind == FieldKind::Radio {

@@ -283,6 +283,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Keep native window chrome, title, menus and background startup in step with app state.
 pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = crate::pdf::poll(s, now, tx);
+    changed |= crate::forms::poll(s);
     changed |= crate::markdown::poll(s, now, tx);
     changed |= update::poll(s);
 
